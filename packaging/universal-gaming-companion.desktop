@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Universal Gaming Companion
+Comment=Local-first universal game library and automatic playtime tracker
+Exec=universal-gaming-companion
+Icon=universal-gaming-companion
+Terminal=false
+Categories=Game;
+StartupWMClass=universal-gaming-companion

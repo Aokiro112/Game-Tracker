@@ -1,0 +1,29 @@
+[package]
+name = "universal-gaming-companion"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "universal_gaming_companion_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+chrono = { workspace = true }
+dirs = { workspace = true }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+ugc-core = { path = "../crates/ugc-core" }
+ugc-db = { path = "../crates/ugc-db" }
+ugc-platform = { path = "../crates/ugc-platform" }
+uuid = { workspace = true }
+walkdir = "2.5"
