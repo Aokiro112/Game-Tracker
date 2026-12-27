@@ -14,8 +14,8 @@ use ugc_core::social::{
 };
 use ugc_db::Database;
 use ugc_p2p::{
-    start_p2p_node, P2pConfig, P2pIncomingEvent, P2pNetworkStatus, P2pNodeHandle, WireEnvelope,
-    WirePayload,
+    start_p2p_node, OutboundRequestId, P2pConfig, P2pIncomingEvent, P2pNetworkStatus,
+    P2pNodeHandle, WireEnvelope, WirePayload,
 };
 
 use crate::identity_service::build_shareable_avatar_b64;
@@ -25,6 +25,7 @@ pub struct P2pController {
     handle: Arc<tokio::sync::Mutex<Option<P2pNodeHandle>>>,
     signing_key: Arc<Mutex<SigningKey>>,
     identity_info: Arc<Mutex<PeerIdentityInfo>>,
+    inflight_outbox: Arc<Mutex<HashMap<OutboundRequestId, String>>>,
 }
 
 impl P2pController {
@@ -33,6 +34,7 @@ impl P2pController {
             handle: Arc::new(tokio::sync::Mutex::new(None)),
             signing_key: Arc::new(Mutex::new(signing_key)),
             identity_info: Arc::new(Mutex::new(identity_info)),
+            inflight_outbox: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -112,12 +114,20 @@ impl P2pController {
 
         let sk = self.signing_key_clone();
         let (node, mut rx) = start_p2p_node(&sk, cfg.clone(), blocked).await?;
+        let friend_peers: HashSet<String> = db
+            .list_friends()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|f| f.peer_id)
+            .collect();
+        let _ = node.set_priority_peers(friend_peers).await;
         *guard = Some(node.clone());
         drop(guard);
 
         let handle_ref = self.handle.clone();
         let sk_ref = self.signing_key.clone();
         let id_ref = self.identity_info.clone();
+        let outbox_ref = self.inflight_outbox.clone();
         let node_for_events = node.clone();
         let db_for_events = db.clone();
         let app_for_events = app.clone();
@@ -148,8 +158,17 @@ impl P2pController {
                         let _ = app_for_events.emit("p2p://update", ());
                     }
                     P2pIncomingEvent::OutboundResponse {
-                        peer_id, envelope, ..
+                        request_id,
+                        peer_id,
+                        envelope,
                     } => {
+                        if let Some(msg_id) = outbox_ref
+                            .lock()
+                            .expect("outbox lock")
+                            .remove(&request_id)
+                        {
+                            let _ = db_for_events.remove_pending_network_message(&msg_id);
+                        }
                         if db_for_events
                             .check_and_record_nonce(&peer_id, &envelope.nonce)
                             .unwrap_or(false)
@@ -158,7 +177,21 @@ impl P2pController {
                             let _ = app_for_events.emit("p2p://update", ());
                         }
                     }
-                    P2pIncomingEvent::OutboundFailure { peer_id, error, .. } => {
+                    P2pIncomingEvent::OutboundFailure {
+                        request_id,
+                        peer_id,
+                        error,
+                    } => {
+                        if let Some(msg_id) = outbox_ref
+                            .lock()
+                            .expect("outbox lock")
+                            .remove(&request_id)
+                        {
+                            let _ = db_for_events.bump_pending_network_message(&msg_id, 1);
+                        }
+                        if let Ok(pid) = peer_id.parse::<PeerId>() {
+                            let _ = node_for_events.find_peer_addresses(pid).await;
+                        }
                         let _ = db_for_events.record_peer_sync_attempt(
                             &peer_id,
                             false,
@@ -172,6 +205,30 @@ impl P2pController {
                             None,
                             false,
                         );
+                        let _ = app_for_events.emit("p2p://update", ());
+                    }
+                    P2pIncomingEvent::RelayReserved { .. } => {
+                        let sk_now = sk_ref.lock().expect("sk lock").clone();
+                        let id_now = id_ref.lock().expect("id lock").clone();
+                        let dht_on = db_for_events
+                            .list_settings()
+                            .ok()
+                            .and_then(|s| s.get("p2p.dht_discovery_enabled").cloned())
+                            .map(|v| v == "true")
+                            .unwrap_or(false);
+                        if let Ok(st) = node_for_events.status().await {
+                            let mut addrs = st.relay_reservations;
+                            addrs.extend(st.external_addrs);
+                            let uname = if dht_on && id_now.username_discoverable {
+                                id_now.username
+                            } else {
+                                None
+                            };
+                            if let Ok(rec) = build_signed_discovery_record(&sk_now, uname, addrs, 24)
+                            {
+                                let _ = node_for_events.publish_discovery_record(rec).await;
+                            }
+                        }
                         let _ = app_for_events.emit("p2p://update", ());
                     }
                     P2pIncomingEvent::PeerTransportUpdated {
@@ -218,6 +275,7 @@ impl P2pController {
         let sk_sync = self.signing_key.clone();
         let id_sync = self.identity_info.clone();
         let handle_sync = self.handle.clone();
+        let outbox_ref_sync = self.inflight_outbox.clone();
         tauri::async_runtime::spawn(async move {
             let mut ticks = 0u64;
             loop {
@@ -275,8 +333,9 @@ impl P2pController {
                                 .flatten()
                                 .map(|f| parse_multiaddrs(&f.last_seen_addrs))
                                 .unwrap_or_default();
-                            if node_for_sync.send_request(pid, addrs, env).await.is_ok() {
-                                let _ = db.remove_pending_network_message(&msg.id);
+                            if let Ok(req_id) = node_for_sync.send_request(pid, addrs, env).await {
+                                let mut map = outbox_ref_sync.lock().expect("outbox lock");
+                                map.insert(req_id, msg.id.clone());
                             } else {
                                 let _ = db.bump_pending_network_message(&msg.id, msg.attempts);
                             }
@@ -326,15 +385,25 @@ impl P2pController {
             .parse()
             .map_err(|e| format!("invalid peer_id: {e}"))?;
 
+        // Always persist in outbox until an authenticated OutboundResponse confirms delivery.
+        let payload_json = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
+        let msg_id = db
+            .enqueue_network_message(recipient_peer_id, message_type, &payload_json, &nonce, 72)
+            .map_err(|e| e.to_string())?;
+
         let guard = self.handle.lock().await;
         if let Some(ref h) = *guard {
-            if h.send_request(pid, addrs, env).await.is_ok() {
+            if addrs.is_empty() {
+                let _ = h.find_peer_addresses(pid).await;
+            }
+            if let Ok(req_id) = h.send_request(pid, addrs, env).await {
+                self.inflight_outbox
+                    .lock()
+                    .expect("outbox lock")
+                    .insert(req_id, msg_id);
                 return Ok(true);
             }
         }
-        let payload_json = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
-        db.enqueue_network_message(recipient_peer_id, message_type, &payload_json, &nonce, 72)
-            .map_err(|e| e.to_string())?;
         Ok(false)
     }
 

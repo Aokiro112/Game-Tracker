@@ -23,12 +23,14 @@ use tokio::sync::{mpsc, oneshot};
 use ugc_core::social::{verify_discovery_record, SignedDiscoveryRecord};
 
 use crate::behaviour::{UgcBehaviour, UgcBehaviourEvent};
-use crate::protocol::{UgcWireCodec, WireEnvelope};
+use crate::protocol::{UgcWireCodec, WireEnvelope, WirePayload};
 
 const MAX_BOUNDED_CHANNEL: usize = 128;
-const MAX_ACTIVE_CONNECTIONS: usize = 64;
+const MAX_DHT_ROUTING_CONNECTIONS: usize = 48;
+const MAX_RELAY_RESERVATIONS: usize = 3;
 const RATE_LIMIT_WINDOW: Duration = Duration::from_secs(60);
 const RATE_LIMIT_MAX_MSGS: usize = 45;
+const RELAY_HOP_PROTOCOL: &str = "/libp2p/circuit/relay/0.2.0/hop";
 
 /// Default community IPFS/libp2p bootstrap peers (used ONLY for Kademlia routing & NAT checks;
 /// gaming history and personal profiles are never sent to bootstrap peers).
@@ -116,6 +118,12 @@ pub enum P2pCommand {
         peer_id: String,
         reply: oneshot::Sender<Result<SignedDiscoveryRecord, String>>,
     },
+    FindPeerAddresses {
+        peer_id: PeerId,
+    },
+    SetPriorityPeers {
+        peers: HashSet<String>,
+    },
     SetBlockedPeers {
         blocked: HashSet<String>,
     },
@@ -152,6 +160,9 @@ pub enum P2pIncomingEvent {
     MdnsDiscovered {
         peer_id: String,
         addrs: Vec<String>,
+    },
+    RelayReserved {
+        circuit_addr: String,
     },
 }
 
@@ -249,6 +260,20 @@ impl P2pNodeHandle {
             .map_err(|_| "DHT peer lookup cancelled".to_string())?
     }
 
+    pub async fn find_peer_addresses(&self, peer_id: PeerId) -> Result<(), String> {
+        self.cmd_tx
+            .send(P2pCommand::FindPeerAddresses { peer_id })
+            .await
+            .map_err(|_| "P2P swarm is not running".to_string())
+    }
+
+    pub async fn set_priority_peers(&self, peers: HashSet<String>) -> Result<(), String> {
+        self.cmd_tx
+            .send(P2pCommand::SetPriorityPeers { peers })
+            .await
+            .map_err(|_| "P2P swarm is not running".to_string())
+    }
+
     pub async fn set_blocked_peers(&self, blocked: HashSet<String>) -> Result<(), String> {
         self.cmd_tx
             .send(P2pCommand::SetBlockedPeers { blocked })
@@ -281,6 +306,7 @@ pub async fn start_p2p_node(
     config: P2pConfig,
     initial_blocked: HashSet<String>,
 ) -> Result<(P2pNodeHandle, mpsc::Receiver<P2pIncomingEvent>), String> {
+    let sk_clone = signing_key.clone();
     let keypair = libp2p_keypair_from_signing_key(signing_key)?;
     let local_peer_id = PeerId::from(keypair.public());
 
@@ -345,7 +371,6 @@ pub async fn start_p2p_node(
         }
     }
 
-    // Add configured bootstrap peers to Kademlia and dial them to join the DHT.
     for addr_str in &config.bootstrap_peers {
         if let Ok(mut addr) = addr_str.parse::<Multiaddr>() {
             if let Some(Protocol::P2p(peer_id)) = addr.pop() {
@@ -358,7 +383,6 @@ pub async fn start_p2p_node(
         let _ = swarm.behaviour_mut().kad.bootstrap();
     }
 
-    // Reserve Circuit Relay v2 slots on configured relay peers so NATted peers can reach us.
     for relay_str in &config.relay_peers {
         if let Ok(relay_addr) = relay_str.parse::<Multiaddr>() {
             let circuit_addr = relay_addr.with(Protocol::P2pCircuit);
@@ -373,9 +397,12 @@ pub async fn start_p2p_node(
 
     tokio::spawn(async move {
         let mut blocked = initial_blocked;
+        let mut priority_peers: HashSet<String> = HashSet::new();
         let mut listen_addrs: Vec<String> = Vec::new();
         let mut external_addrs: Vec<String> = Vec::new();
         let mut relay_reservations: Vec<String> = Vec::new();
+        let mut attempted_relays: HashSet<PeerId> = HashSet::new();
+        let mut active_relays: HashSet<PeerId> = HashSet::new();
         let mut nat_status = "Unknown".to_string();
         let mut last_error: Option<String> = None;
         let mut connected: HashMap<PeerId, ConnectedPeerInfo> = HashMap::new();
@@ -383,7 +410,16 @@ pub async fn start_p2p_node(
             kad::QueryId,
             oneshot::Sender<Result<SignedDiscoveryRecord, String>>,
         > = HashMap::new();
+        let mut pending_provider_queries: HashMap<
+            kad::QueryId,
+            oneshot::Sender<Result<SignedDiscoveryRecord, String>>,
+        > = HashMap::new();
+        let mut pending_discovery_dials: HashMap<
+            OutboundRequestId,
+            oneshot::Sender<Result<SignedDiscoveryRecord, String>>,
+        > = HashMap::new();
         let mut rate_windows: HashMap<PeerId, Vec<Instant>> = HashMap::new();
+        let mut latest_discovery_record: Option<SignedDiscoveryRecord> = None;
 
         loop {
             tokio::select! {
@@ -391,6 +427,9 @@ pub async fn start_p2p_node(
                     let Some(cmd) = cmd else { break; };
                     match cmd {
                         P2pCommand::Shutdown => break,
+                        P2pCommand::SetPriorityPeers { peers } => {
+                            priority_peers = peers;
+                        }
                         P2pCommand::SetBlockedPeers { blocked: next } => {
                             blocked = next;
                             for pid_str in &blocked {
@@ -420,14 +459,12 @@ pub async fn start_p2p_node(
                             });
                         }
                         P2pCommand::DialPeer { peer_id, addrs, reply } => {
-                            if blocked.contains(&peer_id.to_string()) {
+                            let pid_s = peer_id.to_string();
+                            if blocked.contains(&pid_s) {
                                 let _ = reply.send(Err("peer is blocked".to_string()));
                                 continue;
                             }
-                            if connected.len() >= MAX_ACTIVE_CONNECTIONS && !connected.contains_key(&peer_id) {
-                                let _ = reply.send(Err("connection limit reached".to_string()));
-                                continue;
-                            }
+                            priority_peers.insert(pid_s);
                             for addr in &addrs {
                                 swarm.add_peer_address(peer_id, addr.clone());
                             }
@@ -435,10 +472,12 @@ pub async fn start_p2p_node(
                             let _ = reply.send(res);
                         }
                         P2pCommand::SendRequest { peer_id, addrs, envelope, reply } => {
-                            if blocked.contains(&peer_id.to_string()) {
+                            let pid_s = peer_id.to_string();
+                            if blocked.contains(&pid_s) {
                                 let _ = reply.send(Err("peer is blocked".to_string()));
                                 continue;
                             }
+                            priority_peers.insert(pid_s);
                             for addr in &addrs {
                                 swarm.add_peer_address(peer_id, addr.clone());
                             }
@@ -454,32 +493,48 @@ pub async fn start_p2p_node(
                             let _ = swarm.behaviour_mut().sync.send_response(channel, envelope);
                         }
                         P2pCommand::PublishDiscoveryRecord { record } => {
+                            latest_discovery_record = Some(record.clone());
                             if let Ok(bytes) = serde_json::to_vec(&record) {
                                 if let Some(ref uname) = record.username {
+                                    let ukey = kad_username_key(uname);
                                     let rec = kad::Record {
-                                        key: kad_username_key(uname),
+                                        key: ukey.clone(),
                                         value: bytes.clone(),
                                         publisher: Some(local_peer_id),
                                         expires: None,
                                     };
                                     let _ = swarm.behaviour_mut().kad.put_record(rec, kad::Quorum::One);
+                                    // Amino DHT rejects non-/pk/ put_record, but allows provider announcements!
+                                    let _ = swarm.behaviour_mut().kad.start_providing(ukey);
                                 }
+                                let pkey = kad_peer_key(&record.peer_id);
                                 let peer_rec = kad::Record {
-                                    key: kad_peer_key(&record.peer_id),
+                                    key: pkey.clone(),
                                     value: bytes,
                                     publisher: Some(local_peer_id),
                                     expires: None,
                                 };
                                 let _ = swarm.behaviour_mut().kad.put_record(peer_rec, kad::Quorum::One);
+                                let _ = swarm.behaviour_mut().kad.start_providing(pkey);
                             }
                         }
                         P2pCommand::LookupUsername { username, reply } => {
-                            let qid = swarm.behaviour_mut().kad.get_record(kad_username_key(&username));
-                            pending_kad_lookups.insert(qid, reply);
+                            let qid = swarm.behaviour_mut().kad.get_providers(kad_username_key(&username));
+                            pending_provider_queries.insert(qid, reply);
                         }
                         P2pCommand::LookupPeerRecord { peer_id, reply } => {
-                            let qid = swarm.behaviour_mut().kad.get_record(kad_peer_key(&peer_id));
-                            pending_kad_lookups.insert(qid, reply);
+                            if let Ok(pid) = peer_id.parse::<PeerId>() {
+                                priority_peers.insert(peer_id.clone());
+                                swarm.behaviour_mut().kad.get_closest_peers(pid);
+                            }
+                            let qid = swarm.behaviour_mut().kad.get_providers(kad_peer_key(&peer_id));
+                            pending_provider_queries.insert(qid, reply);
+                        }
+                        P2pCommand::FindPeerAddresses { peer_id } => {
+                            let pid_s = peer_id.to_string();
+                            priority_peers.insert(pid_s.clone());
+                            swarm.behaviour_mut().kad.get_closest_peers(peer_id);
+                            swarm.behaviour_mut().kad.get_providers(kad_peer_key(&pid_s));
                         }
                     }
                 }
@@ -487,9 +542,16 @@ pub async fn start_p2p_node(
                     match event {
                         SwarmEvent::NewListenAddr { address, .. } => {
                             let s = address.to_string();
-                            if s.contains("p2p-circuit") {
-                                if !relay_reservations.contains(&s) {
+                            if s.contains("/p2p-circuit") {
+                                if is_dialable_circuit_addr(&s) && !relay_reservations.contains(&s) {
                                     relay_reservations.push(s.clone());
+                                    if let Some(Protocol::P2p(relay_pid)) = extract_first_p2p(&address) {
+                                        active_relays.insert(relay_pid);
+                                        priority_peers.insert(relay_pid.to_string());
+                                    }
+                                    let _ = evt_tx.try_send(P2pIncomingEvent::RelayReserved {
+                                        circuit_addr: s,
+                                    });
                                 }
                             } else if !listen_addrs.contains(&s) && listen_addrs.len() < 16 {
                                 listen_addrs.push(s);
@@ -497,12 +559,22 @@ pub async fn start_p2p_node(
                         }
                         SwarmEvent::ExternalAddrConfirmed { address } => {
                             let s = address.to_string();
-                            if !external_addrs.contains(&s) && external_addrs.len() < 16 {
+                            if !s.contains("webrtc-direct")
+                                && !s.contains("webtransport")
+                                && !external_addrs.contains(&s)
+                                && external_addrs.len() < 16
+                            {
                                 external_addrs.push(s);
                             }
                         }
                         SwarmEvent::ConnectionEstablished { peer_id, endpoint, .. } => {
-                            if blocked.contains(&peer_id.to_string()) || connected.len() >= MAX_ACTIVE_CONNECTIONS {
+                            let pid_s = peer_id.to_string();
+                            if blocked.contains(&pid_s) {
+                                let _ = swarm.disconnect_peer_id(peer_id);
+                                continue;
+                            }
+                            let is_priority = priority_peers.contains(&pid_s) || active_relays.contains(&peer_id);
+                            if !is_priority && connected.len() >= MAX_DHT_ROUTING_CONNECTIONS {
                                 let _ = swarm.disconnect_peer_id(peer_id);
                                 continue;
                             }
@@ -513,12 +585,12 @@ pub async fn start_p2p_node(
                                 "direct".to_string()
                             };
                             connected.insert(peer_id, ConnectedPeerInfo {
-                                peer_id: peer_id.to_string(),
+                                peer_id: pid_s.clone(),
                                 transport_mode: mode.clone(),
                                 remote_addr: remote_addr.clone(),
                             });
                             let _ = evt_tx.try_send(P2pIncomingEvent::PeerTransportUpdated {
-                                peer_id: peer_id.to_string(),
+                                peer_id: pid_s,
                                 transport_mode: mode,
                                 addrs: vec![remote_addr],
                             });
@@ -537,8 +609,28 @@ pub async fn start_p2p_node(
                             }
                         }
                         SwarmEvent::Behaviour(UgcBehaviourEvent::Identify(identify::Event::Received { peer_id, info, .. })) => {
-                            for addr in info.listen_addrs {
-                                swarm.behaviour_mut().kad.add_address(&peer_id, addr);
+                            let supports_relay_hop = info
+                                .protocols
+                                .iter()
+                                .any(|p| p.as_ref() == RELAY_HOP_PROTOCOL);
+                            let mut first_public_addr: Option<Multiaddr> = None;
+                            for addr in &info.listen_addrs {
+                                swarm.behaviour_mut().kad.add_address(&peer_id, addr.clone());
+                                if first_public_addr.is_none() && is_public_routable_multiaddr(addr) {
+                                    first_public_addr = Some(addr.clone());
+                                }
+                            }
+                            if supports_relay_hop
+                                && relay_reservations.len() < MAX_RELAY_RESERVATIONS
+                                && attempted_relays.insert(peer_id)
+                            {
+                                if let Some(base_addr) = first_public_addr {
+                                    let circuit_addr = base_addr
+                                        .with(Protocol::P2p(peer_id))
+                                        .with(Protocol::P2pCircuit);
+                                    tracing::info!("Attempting AutoRelay reservation on {circuit_addr}");
+                                    let _ = swarm.listen_on(circuit_addr);
+                                }
                             }
                         }
                         SwarmEvent::Behaviour(UgcBehaviourEvent::Autonat(autonat::Event::StatusChanged { new, .. })) => {
@@ -549,20 +641,15 @@ pub async fn start_p2p_node(
                             };
                         }
                         SwarmEvent::Behaviour(UgcBehaviourEvent::Dcutr(dcutr::Event { remote_peer_id, result })) => {
-                            match result {
-                                Ok(_) => {
-                                    if let Some(info) = connected.get_mut(&remote_peer_id) {
-                                        info.transport_mode = "direct".to_string();
-                                    }
-                                    let _ = evt_tx.try_send(P2pIncomingEvent::PeerTransportUpdated {
-                                        peer_id: remote_peer_id.to_string(),
-                                        transport_mode: "direct".to_string(),
-                                        addrs: Vec::new(),
-                                    });
+                            if result.is_ok() {
+                                if let Some(info) = connected.get_mut(&remote_peer_id) {
+                                    info.transport_mode = "direct".to_string();
                                 }
-                                Err(e) => {
-                                    tracing::debug!("DCUtR upgrade for {remote_peer_id} fell back to relay: {e}");
-                                }
+                                let _ = evt_tx.try_send(P2pIncomingEvent::PeerTransportUpdated {
+                                    peer_id: remote_peer_id.to_string(),
+                                    transport_mode: "direct".to_string(),
+                                    addrs: Vec::new(),
+                                });
                             }
                         }
                         SwarmEvent::Behaviour(UgcBehaviourEvent::Mdns(mdns::Event::Discovered(list))) => {
@@ -576,6 +663,38 @@ pub async fn start_p2p_node(
                                     peer_id: pid.to_string(),
                                     addrs: vec![addr.to_string()],
                                 });
+                            }
+                        }
+                        SwarmEvent::Behaviour(UgcBehaviourEvent::Kad(kad::Event::OutboundQueryProgressed {
+                            id,
+                            result: kad::QueryResult::GetProviders(res),
+                            ..
+                        })) => {
+                            match res {
+                                Ok(kad::GetProvidersOk::FoundProviders { providers, .. }) => {
+                                    if let Some(target_pid) = providers.into_iter().find(|p| *p != local_peer_id) {
+                                        if let Some(reply) = pending_provider_queries.remove(&id) {
+                                            priority_peers.insert(target_pid.to_string());
+                                            let _ = swarm.dial(target_pid);
+                                            if let Ok(env) = WireEnvelope::sign_new(&sk_clone, WirePayload::DiscoveryQuery) {
+                                                let req_id = swarm.behaviour_mut().sync.send_request(&target_pid, env);
+                                                pending_discovery_dials.insert(req_id, reply);
+                                            } else {
+                                                let _ = reply.send(Err("failed signing discovery query".to_string()));
+                                            }
+                                        }
+                                    }
+                                }
+                                Ok(kad::GetProvidersOk::FinishedWithNoAdditionalRecord { .. }) => {
+                                    if let Some(reply) = pending_provider_queries.remove(&id) {
+                                        let _ = reply.send(Err("user not found on DHT (ensure they are online with DHT discovery enabled, or use their Invite link)".to_string()));
+                                    }
+                                }
+                                Err(e) => {
+                                    if let Some(reply) = pending_provider_queries.remove(&id) {
+                                        let _ = reply.send(Err(format!("DHT provider query failed: {e:?}")));
+                                    }
+                                }
                             }
                         }
                         SwarmEvent::Behaviour(UgcBehaviourEvent::Kad(kad::Event::OutboundQueryProgressed {
@@ -628,6 +747,15 @@ pub async fn start_p2p_node(
                                         tracing::warn!("rejected unverified request from {peer_str}: {e}");
                                         continue;
                                     }
+                                    if matches!(request.payload, WirePayload::DiscoveryQuery) {
+                                        if let Ok(resp_env) = WireEnvelope::sign_new(
+                                            &sk_clone,
+                                            WirePayload::DiscoveryResponse(latest_discovery_record.clone()),
+                                        ) {
+                                            let _ = swarm.behaviour_mut().sync.send_response(channel, resp_env);
+                                        }
+                                        continue;
+                                    }
                                     let _ = evt_tx.try_send(P2pIncomingEvent::InboundRequest {
                                         peer_id: peer_str,
                                         envelope: request,
@@ -636,11 +764,33 @@ pub async fn start_p2p_node(
                                 }
                                 request_response::Message::Response { request_id, response } => {
                                     if let Err(e) = response.verify(Some(&peer_str)) {
-                                        let _ = evt_tx.try_send(P2pIncomingEvent::OutboundFailure {
-                                            request_id,
-                                            peer_id: peer_str,
-                                            error: format!("invalid response signature: {e}"),
-                                        });
+                                        if let Some(reply) = pending_discovery_dials.remove(&request_id) {
+                                            let _ = reply.send(Err(format!("invalid response signature: {e}")));
+                                        } else {
+                                            let _ = evt_tx.try_send(P2pIncomingEvent::OutboundFailure {
+                                                request_id,
+                                                peer_id: peer_str,
+                                                error: format!("invalid response signature: {e}"),
+                                            });
+                                        }
+                                        continue;
+                                    }
+                                    if let Some(reply) = pending_discovery_dials.remove(&request_id) {
+                                        match response.payload {
+                                            WirePayload::DiscoveryResponse(Some(rec)) => {
+                                                match verify_discovery_record(&rec) {
+                                                    Ok(()) => {
+                                                        let _ = reply.send(Ok(rec));
+                                                    }
+                                                    Err(e) => {
+                                                        let _ = reply.send(Err(format!("invalid discovery signature: {e}")));
+                                                    }
+                                                }
+                                            }
+                                            _ => {
+                                                let _ = reply.send(Err("peer has not published a discovery record".to_string()));
+                                            }
+                                        }
                                         continue;
                                     }
                                     let _ = evt_tx.try_send(P2pIncomingEvent::OutboundResponse {
@@ -657,6 +807,10 @@ pub async fn start_p2p_node(
                             error,
                             ..
                         })) => {
+                            if let Some(reply) = pending_discovery_dials.remove(&request_id) {
+                                let _ = reply.send(Err(format!("peer unreachable for discovery: {error:?}")));
+                                continue;
+                            }
                             let _ = evt_tx.try_send(P2pIncomingEvent::OutboundFailure {
                                 request_id,
                                 peer_id: peer.to_string(),
@@ -688,7 +842,7 @@ fn dial_with_addrs(
         swarm.dial(peer_id).map_err(|e| e.to_string())
     } else {
         for addr in addrs {
-            let full = if addr.iter().any(|p| matches!(p, Protocol::P2p(_))) {
+            let full = if addr.iter().any(|p| matches!(p, Protocol::P2p(id) if id == peer_id)) {
                 addr.clone()
             } else {
                 addr.clone().with(Protocol::P2p(peer_id))
@@ -710,4 +864,35 @@ fn allow_rate_limit(windows: &mut HashMap<PeerId, Vec<Instant>>, peer: PeerId) -
     }
     list.push(now);
     true
+}
+
+fn is_public_routable_multiaddr(addr: &Multiaddr) -> bool {
+    let s = addr.to_string();
+    if s.contains("/p2p-circuit") || s.contains("/127.0.0.1/") || s.contains("/::1/") {
+        return false;
+    }
+    if s.contains("/10.")
+        || s.contains("/192.168.")
+        || s.contains("/172.16.")
+        || s.contains("/172.17.")
+        || s.contains("/172.18.")
+        || s.contains("/172.19.")
+        || s.contains("/172.2")
+        || s.contains("/172.30.")
+        || s.contains("/172.31.")
+    {
+        return false;
+    }
+    s.starts_with("/ip4/") && (s.contains("/tcp/") || s.contains("/udp/"))
+}
+
+fn is_dialable_circuit_addr(s: &str) -> bool {
+    if s.contains("webrtc-direct") || s.contains("webtransport") || s.contains("/ws") || s.contains("/wss") {
+        return false;
+    }
+    s.contains("/tcp/") || s.contains("/quic-v1")
+}
+
+fn extract_first_p2p(addr: &Multiaddr) -> Option<Protocol<'_>> {
+    addr.iter().find(|p| matches!(p, Protocol::P2p(_)))
 }

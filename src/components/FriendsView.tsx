@@ -261,7 +261,7 @@ export function FriendsView() {
             )}
             <span className="text-[#d4d4dc]">
               {social.p2pStatus.running
-                ? `Online · NAT: ${social.p2pStatus.natStatus} · ${social.p2pStatus.connectedPeers.length} peer(s)`
+                ? `Online · ${social.p2pStatus.relayReservations.length} relay(s) · ${social.p2pStatus.connectedPeers.length} peer(s)`
                 : "P2P Dormant"}
             </span>
             <button
@@ -316,6 +316,23 @@ export function FriendsView() {
       </div>
 
       <div className="flex-1 overflow-y-auto p-6">
+        {!social.p2pStatus.running && (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/25 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
+            <span>
+              P2P Networking is currently dormant. Turn on{" "}
+              <strong>Connect P2P</strong> so friends across the internet can
+              deliver incoming friend requests and sync stats to you.
+            </span>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleToggleP2p()}
+              className="rounded-lg bg-amber-400 px-3 py-1 text-[11px] font-semibold text-black hover:opacity-90"
+            >
+              Connect P2P Now
+            </button>
+          </div>
+        )}
         {notice && (
           <div className="mb-4 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-300">
             {notice}

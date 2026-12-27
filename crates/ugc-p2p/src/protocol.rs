@@ -13,7 +13,7 @@ use ugc_core::identity::{
     derive_libp2p_peer_id, sign_payload, verify_payload_signature, ENVELOPE_DOMAIN_SEP,
 };
 use ugc_core::social::{
-    SignedFriendRequestMsg, SignedGroupState, SharedProfileSnapshot,
+    SharedProfileSnapshot, SignedDiscoveryRecord, SignedFriendRequestMsg, SignedGroupState,
 };
 use uuid::Uuid;
 
@@ -33,6 +33,8 @@ pub enum WirePayload {
         currently_playing_title: Option<String>,
         snapshot_version: i64,
     },
+    DiscoveryQuery,
+    DiscoveryResponse(Option<SignedDiscoveryRecord>),
     FriendRequest(SignedFriendRequestMsg),
     FriendRequestAck {
         accepted: bool,

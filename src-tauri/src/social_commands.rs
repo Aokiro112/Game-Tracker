@@ -158,9 +158,26 @@ pub async fn set_peer_username(
 
 #[tauri::command]
 pub async fn generate_friend_invite(
+    app: AppHandle,
     state: State<'_, AppState>,
     ttl_hours: Option<i64>,
 ) -> Result<GeneratedInviteResult, String> {
+    if !state.p2p.status().await.running {
+        let _ = state.db.set_setting("p2p.enabled", "true");
+        let _ = state
+            .p2p
+            .ensure_started(app.clone(), state.db.clone(), state.tracker.clone())
+            .await;
+        // Give AutoRelay up to 2.5s to reserve a public /p2p-circuit relay address for cross-city invites.
+        for _ in 0..10 {
+            let st = state.p2p.status().await;
+            if !st.relay_reservations.is_empty() || !st.external_addrs.is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        let _ = app.emit("p2p://update", ());
+    }
     let sk = state.p2p.signing_key_clone();
     let id_info = state.p2p.identity_snapshot();
     let profile = state.db.get_local_profile().map_err(|e| e.to_string())?;
@@ -382,6 +399,7 @@ pub async fn send_friend_request(
         .map_err(|e| e.to_string())?;
 
     if !st.running {
+        let _ = state.db.set_setting("p2p.enabled", "true");
         let _ = state
             .p2p
             .ensure_started(app.clone(), state.db.clone(), state.tracker.clone())
