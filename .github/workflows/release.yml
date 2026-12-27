@@ -61,12 +61,12 @@ jobs:
       - name: Package Linux portable tarball
         shell: bash
         run: |
-          mkdir -p dist-release/linux-stage
-          cp target/release/universal-gaming-companion dist-release/linux-stage/
-          cp packaging/universal-gaming-companion.desktop dist-release/linux-stage/
-          cp src-tauri/icons/icon.png dist-release/linux-stage/
-          chmod +x dist-release/linux-stage/universal-gaming-companion
-          tar -C dist-release/linux-stage -czf dist-release/universal-gaming-companion-linux-x86_64.tar.gz \
+          mkdir -p dist-release /tmp/linux-stage
+          cp target/release/universal-gaming-companion /tmp/linux-stage/
+          cp packaging/universal-gaming-companion.desktop /tmp/linux-stage/
+          cp src-tauri/icons/icon.png /tmp/linux-stage/
+          chmod +x /tmp/linux-stage/universal-gaming-companion
+          tar -C /tmp/linux-stage -czf dist-release/universal-gaming-companion-linux-x86_64.tar.gz \
             universal-gaming-companion \
             universal-gaming-companion.desktop \
             icon.png
@@ -159,6 +159,7 @@ jobs:
           fi
           VERSION="${TAG#v}"
           cd release-assets
+          find . -maxdepth 1 -type d ! -name '.' -exec rm -rf {} +
           sha256sum * > SHA256SUMS.txt
           WIN_EXE=$(ls Universal-Gaming-Companion-*-x64-setup.exe | head -n 1)
           WIN_SHA256=$(sha256sum "$WIN_EXE" | awk '{print toupper($1)}')
