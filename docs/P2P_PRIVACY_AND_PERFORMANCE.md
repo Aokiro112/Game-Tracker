@@ -10,7 +10,7 @@
 ## 2. Cross-City Peer-to-Peer Connectivity Workflow (`crates/ugc-p2p`)
 1. **Dormant by Default:** When `p2p.enabled = false`, zero libp2p sockets, zero swarm tasks, and zero DHT background queries run.
 2. **Transports:** `SwarmBuilder` configures **QUIC** (`/udp/0/quic-v1`) and **TCP** (`/tcp/0` + **Noise** + **Yamux**) plus **DNS** and **Circuit Relay v2 client**. Ephemeral listen ports mean users never need manual router port forwarding.
-3. **Bootstrap & Kademlia DHT:** Joins the DHT via configurable bootstrap nodes (`p2p.bootstrap_peers`). Bootstrap nodes are used strictly for routing/NAT checks—**gaming histories, libraries, and SQLite records are never uploaded to bootstrap peers or relays.**
+3. **Bootstrap & Kademlia DHT:** Joins the DHT via configurable bootstrap nodes (`p2p.bootstrap_peers`). Bootstrap nodes are used strictly for routing/NAT checks; **gaming histories, libraries, and SQLite records are never uploaded to bootstrap peers or relays.**
 4. **Username Discovery (Opt-In):** When enabled (`p2p.dht_discovery_enabled = true`), publishes an expiring, Ed25519-signed `SignedDiscoveryRecord` under `ugc:user:<username>`. Lookups verify the Ed25519 signature, PeerId binding, and expiry timestamp, and present `#XXXX-XXXX` collision fingerprints.
 5. **NAT Detection & Hole Punching:** Uses **Identify** + **AutoNAT** to detect reachability (`Public` vs `Private (NAT)`), reserves slots on configured **Circuit Relay v2** nodes (`/p2p-circuit`), and runs **DCUtR** to attempt coordinated hole punching and upgrade relayed connections into direct P2P connections.
 6. **Relay Fallback & Outbox Backoff:** If symmetric NAT, CGNAT, or strict firewalls block direct hole punching, traffic continues over encrypted Circuit Relay v2 (relay only forwards Noise/TLS-encrypted frames). Offline/unreachable peers trigger exponential backoff (`pending_network_messages` + `peer_sync_state`) instead of aggressive polling.
@@ -18,7 +18,7 @@
 ## 3. Security & Privacy Controls
 - Every request/response frame on `/ugc/sync/1.0.0` is bounded to **256 KiB** (`MAX_WIRE_FRAME_BYTES`), version-checked (`PROTOCOL_VERSION = 1`), timestamp-windowed (`±15 min`), nonce-checked against `seen_message_nonces` for replay protection, rate-limited per peer (`45 msgs / 60s`), and Ed25519-signed (`ENVELOPE_DOMAIN_SEP`).
 - `SharedProfileSnapshot` is strictly allowlist-filtered by `sharing_permissions` (`private`, `friends`, `selected_friends`, `specific_circles`, plus instant `revoked` flag). Local executable paths, OS usernames, installation directories, and raw SQLite rows are never included in snapshots.
-- Decentralized **Gaming Circles** merge member records using signed versioned state (`merge_group_member_records`), where higher `version` wins and `'removed'`/`'left'` dominate at equal version+timestamp—requiring no permanent online group creator.
+- Decentralized **Gaming Circles** merge member records using signed versioned state (`merge_group_member_records`), where higher `version` wins and `'removed'`/`'left'` dominate at equal version+timestamp, requiring no permanent online group creator.
 
 ## 4. Memory & Performance Engineering
 - **Tracker Loop Caching (`src-tauri/src/tracker_service.rs`):** Database `revision` atomic counter avoids re-querying `targets`, `installations`, `exclusions`, and `settings` on idle 2.5s ticks, and `snapshot()` uses a lightweight `id -> title` query instead of full library joins.

@@ -1,8 +1,8 @@
-# Universal Gaming Companion — Architecture & Technical Specification
+# Universal Gaming Companion: Architecture & Technical Specification
 
 ## 1. Product Understanding
 
-**Universal Gaming Companion** is a local-first, privacy-respecting cross-platform desktop application for **Windows 10/11** and **modern Linux (X11 & Wayland)** that unifies game libraries and automatically tracks playtime across every source—Steam, Epic Games, GOG, Heroic, Lutris, emulators, Wine/Proton prefixes, and standalone executables—without requiring accounts, cloud sync, telemetry, administrative privileges, or game process injection.
+**Universal Gaming Companion** is a local-first, privacy-respecting cross-platform desktop application for **Windows 10/11** and **modern Linux (X11 & Wayland)** that unifies game libraries and automatically tracks playtime across every source (Steam, Epic Games, GOG, Heroic, Lutris, emulators, Wine/Proton prefixes, and standalone executables) without requiring mandatory accounts, centralized game-history servers, administrative privileges, or game process injection.
 
 Beyond passive playtime recording, it serves as a unified personal gaming hub:
 - **Automatic Background Tracker:** Monitors running OS processes via native interfaces, distinguishes launchers and helper processes from actual games, aggregates child processes into a single session, tracks elapsed time using monotonic clocks, and recovers cleanly from crashes, sleep, or sudden power loss via periodic heartbeats.
@@ -15,7 +15,7 @@ Beyond passive playtime recording, it serves as a unified personal gaming hub:
 
 | Layer | Candidate Options | Evaluation | Selected Choice |
 | :--- | :--- | :--- | :--- |
-| **Desktop Shell** | **Tauri 2**, Electron, Iced/Slint (pure Rust GUI) | **Electron** bundles Chromium + Node (~150–250 MB RAM idle, >100 MB installer). **Iced/Slint** are lightweight (~25 MB) but slow down rich custom data-viz, complex poster/tint grids, and responsive desktop layouts. **Tauri 2** uses the OS native WebView (`WebView2` on Windows, `WebKitGTK 4.1` on Linux), keeps installers ~10–15 MB, and allows closing/destroying the WebView window while the Rust engine runs in the tray at ~15–25 MB RSS. | **Tauri 2** |
+| **Desktop Shell** | **Tauri 2**, Electron, Iced/Slint (pure Rust GUI) | **Electron** bundles Chromium + Node (~150 to 250 MB RAM idle, >100 MB installer). **Iced/Slint** are lightweight (~25 MB) but slow down rich custom data-viz, complex poster/tint grids, and responsive desktop layouts. **Tauri 2** uses the OS native WebView (`WebView2` on Windows, `WebKitGTK 4.1` on Linux) and keeps installers ~10 to 25 MB while keeping the Rust tracking engine decoupled from the UI. | **Tauri 2** |
 | **Backend & System Engine** | **Rust**, Go, C++ | **Rust** provides zero-cost abstractions, safe FFI to Win32 (`windows-sys`), direct zero-allocation `/proc` parsing on Linux, deterministic memory usage without GC pauses, and easy sharing of core logic across desktop UI and tests. | **Rust (Cargo Workspace)** |
 | **Database** | **rusqlite (SQLite)**, SQLx | **SQLx** adds heavy async proc-macro compile overhead and compile-time DB dependencies. **rusqlite** (`bundled` + `backup`) embeds SQLite 3 directly with WAL mode, `PRAGMA foreign_keys = ON`, synchronous transaction control via a single writer connection, and online hot backups via SQLite's native Backup API. | **rusqlite (bundled SQLite + WAL)** |
 | **Frontend UI** | **React 19 + TypeScript + Vite**, Svelte 5 | Both compile to lean bundles under Tauri. **React + TypeScript** provides mature virtualized grid/list tooling, clean component composition for complex bento analytics/charts, and strong long-term maintainability. | **React + TypeScript + Vite** |
@@ -113,7 +113,7 @@ Tracker/
 ## 5. Cross-Platform Process Detection Strategy
 
 ### Shared Matching & Aggregation (`ugc-core`)
-1. **Adaptive Polling:** Scan processes at a configurable low-overhead cadence (e.g. every `2s`–`3s` when idle, `1s`–`2s` when a game is active to detect termination promptly).
+1. **Adaptive Polling:** Scan processes at a configurable low-overhead cadence (e.g. every `2s` to `3s` when idle, `1s` to `2s` when a game is active to detect termination promptly), with DB revision caching so idle ticks execute zero SQLite reads.
 2. **Launcher & Helper Exclusion:** Match candidate processes against `process_exclusions` (e.g., `steam`, `steamwebhelper`, `epicgameslauncher`, `eosoverlayrenderer`, `galaxyclient`, `lutris`, `crashpad_handler`). Excluded processes are never treated as a game session, though their PIDs serve as parent anchors.
 3. **Multi-Signal Identification Priority:**
    - **Exact Canonical Executable Path** (`GameLaunchTarget.executable_path`)
@@ -125,7 +125,7 @@ Tracker/
    - A session remains active until **all** tracked game processes in that session group exit (plus a configurable short grace window, e.g., 5s, for launcher-relaunch handoffs where a bootstrapper exits right as the main game binary starts).
 5. **Monotonic Elapsed Time & Heartbeat Recovery:**
    - Active duration is accumulated using `std::time::Instant` deltas while wall-clock `started_at_utc`, `last_heartbeat_utc`, and `ended_at_utc` are persisted in UTC RFC3339.
-   - If the app or OS shuts down unexpectedly, on next startup any session still marked `active` or `paused` is closed at `last_heartbeat_utc` with status `'recovered'`—never counting computer downtime.
+   - If the app or OS shuts down unexpectedly, on next startup any session still marked `active` or `paused` is closed at `last_heartbeat_utc` with status `'recovered'`, never counting computer downtime. An OS sleep/suspend jump guard also clamps wall-clock/monotonic gaps above 45s between ticks.
 
 ### Linux Strategy (`ugc-platform/src/linux.rs`)
 - Reads `/proc` directly in Rust without spawning `ps` or `pgrep`:
@@ -145,9 +145,10 @@ Tracker/
 
 ## 6. Milestones
 
-- **Phase 1 — Foundation (Current):** Cargo workspace (`ugc-core`, `ugc-db`, `ugc-platform`, `src-tauri`), SQLite schema + transactional migrations + unit tests, platform adapter abstraction + Linux `/proc` & Windows Win32 adapters, Tauri 2 + React + Tailwind dark obsidian UI shell wired to real SQLite IPC.
-- **Phase 2 — Tracking Engine:** Live background process monitor loop, multi-signal matcher, launcher/child-process aggregation, monotonic clock + heartbeat persistence, startup crash recovery, pause/resume, manual adjustments.
-- **Phase 3 — Game Library:** Executable picker registration, directory scanner, Steam VDF/ACF auto-discovery, local artwork caching + dominant color extraction, game detail pages, collections/tags/search/sort.
-- **Phase 4 — Statistics:** Verified session aggregation queries, spline Play Activity chart, 90-day & annual GitHub-style heatmap, streaks, mastery tiers, game rankings, custom date ranges.
-- **Phase 5 — Personal Gaming Companion:** Local gamer profile, backlog/status workflow, ratings/notes/goals, PNG profile card generator, JSON/CSV data export.
-- **Phase 6 — Performance & Release:** System tray background mode (WebView close-to-tray), autostart, online hot SQLite backup & restore UI, Windows NSIS/MSI & Linux AppImage/deb packaging, idle CPU/RSS profiling.
+- **Phase 1: Foundation:** Cargo workspace (`ugc-core`, `ugc-db`, `ugc-platform`, `src-tauri`), SQLite schema + transactional migrations + unit tests, platform adapter abstraction + Linux `/proc` & Windows Win32 adapters, Tauri 2 + React + Tailwind dark obsidian UI shell wired to real SQLite IPC.
+- **Phase 2: Tracking Engine:** Live background process monitor loop, multi-signal matcher, launcher/child-process aggregation, monotonic clock + heartbeat persistence, startup crash recovery, pause/resume, manual adjustments.
+- **Phase 3: Game Library:** Executable picker registration, directory scanner, Steam/Epic/GOG/Heroic/Lutris auto-discovery, local artwork caching + lazy thumbnails + dominant color extraction, game detail pages, collections/tags/search/sort.
+- **Phase 4: Statistics:** Verified session aggregation queries, spline Play Activity chart, 90-day GitHub-style heatmap, streaks, mastery tiers, game rankings, custom date ranges.
+- **Phase 5: Personal Gaming Companion:** Local gamer profile, backlog/status workflow, ratings/notes/goals, PNG profile card generator, JSON/CSV data export.
+- **Phase 6: Performance & Release:** System tray background mode, autostart, online hot SQLite backup & restore UI, Windows NSIS & Linux tarball/deb packaging.
+- **Phase 7: Decentralized Identity, Friends & Gaming Circles (v0.2.0):** Ed25519 identity + OS keyring/local seal, Argon2id encrypted `.ugcid` backups, `crates/ugc-p2p` (`rust-libp2p` QUIC/TCP, Noise, Kademlia DHT, AutoNAT, Circuit Relay v2, DCUtR, mDNS), signed invites/QR, granular sharing permissions, friend stats comparison, and decentralized Gaming Circles.
