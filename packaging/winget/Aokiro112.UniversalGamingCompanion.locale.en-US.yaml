@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.9.0.schema.json
+
+PackageIdentifier: Aokiro112.UniversalGamingCompanion
+PackageVersion: __VERSION__
+PackageLocale: en-US
+Publisher: Aokiro112
+PublisherUrl: https://github.com/Aokiro112
+PublisherSupportUrl: https://github.com/Aokiro112/Game-Tracker/issues
+PackageName: Universal Gaming Companion
+PackageUrl: https://github.com/Aokiro112/Game-Tracker
+License: MIT
+LicenseUrl: https://github.com/Aokiro112/Game-Tracker/blob/main/LICENSE
+ShortDescription: Lightweight, privacy-first universal game library and automatic playtime tracker.
+Tags:
+  - gaming
+  - game-launcher
+  - playtime-tracker
+  - sqlite
+  - tauri
+ManifestType: defaultLocale
+ManifestVersion: 1.9.0

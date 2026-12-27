@@ -79,6 +79,36 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full schema and design 
 
 ---
 
+## Quick Install
+
+### Linux (One Command)
+```bash
+curl -fsSL https://raw.githubusercontent.com/Aokiro112/Game-Tracker/main/install.sh | bash
+```
+- Installs the binary to `~/.local/bin/universal-gaming-companion` and registers the desktop entry and icon in `~/.local/share/applications/`.
+- If no prebuilt release exists yet (or to compile locally), pass `--from-source`:
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/Aokiro112/Game-Tracker/main/install.sh | bash -s -- --from-source
+  ```
+- To uninstall (keeps your SQLite database):
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/Aokiro112/Game-Tracker/main/install.sh | bash -s -- --uninstall
+  ```
+
+### Windows (One Command — PowerShell)
+```powershell
+irm https://raw.githubusercontent.com/Aokiro112/Game-Tracker/main/install.ps1 | iex
+```
+Downloads the latest NSIS installer from GitHub Releases and installs for the current user (no Administrator prompt required).
+
+### Windows (Winget)
+Once published to `microsoft/winget-pkgs` (manifests are generated automatically on each release):
+```powershell
+winget install Aokiro112.UniversalGamingCompanion
+```
+
+---
+
 ## Building & Running from Source
 
 ### Prerequisites

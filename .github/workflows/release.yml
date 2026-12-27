@@ -1,0 +1,193 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.1.0). Leave empty for dry-run artifact build.'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    name: Build Linux (x86_64)
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux Tauri dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            build-essential \
+            libxdo-dev \
+            libssl-dev \
+            libsqlite3-dev
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: swatinem/rust-cache@v2
+
+      - name: Install frontend dependencies & build UI
+        run: |
+          npm ci
+          npm run build
+
+      - name: Run Rust workspace tests
+        run: cargo test --workspace
+
+      - name: Build release binary & Debian package
+        run: |
+          cargo build --release --features tauri/custom-protocol -p universal-gaming-companion
+          npx --yes @tauri-apps/cli@^2.5 build --bundles deb --no-sign
+
+      - name: Package Linux portable tarball
+        shell: bash
+        run: |
+          mkdir -p dist-release/linux-stage
+          cp target/release/universal-gaming-companion dist-release/linux-stage/
+          cp packaging/universal-gaming-companion.desktop dist-release/linux-stage/
+          cp src-tauri/icons/icon.png dist-release/linux-stage/
+          chmod +x dist-release/linux-stage/universal-gaming-companion
+          tar -C dist-release/linux-stage -czf dist-release/universal-gaming-companion-linux-x86_64.tar.gz \
+            universal-gaming-companion \
+            universal-gaming-companion.desktop \
+            icon.png
+          find target/release/bundle/deb -name '*.deb' -exec cp {} dist-release/ \;
+
+      - name: Upload Linux release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-artifacts
+          path: dist-release/*
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows (x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: swatinem/rust-cache@v2
+
+      - name: Install frontend dependencies & build UI
+        run: |
+          npm ci
+          npm run build
+
+      - name: Run Rust workspace tests
+        run: cargo test --workspace
+
+      - name: Build Windows NSIS installer
+        run: npx --yes @tauri-apps/cli@^2.5 build --bundles nsis
+
+      - name: Stage Windows release artifacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-release | Out-Null
+          $exe = Get-ChildItem -Path "src-tauri/target/release/bundle/nsis" -Filter "*-setup.exe" -Recurse | Select-Object -First 1
+          if (-not $exe) {
+            $exe = Get-ChildItem -Path "target/release/bundle/nsis" -Filter "*-setup.exe" -Recurse | Select-Object -First 1
+          }
+          if (-not $exe) {
+            throw "Could not find built NSIS setup.exe"
+          }
+          $version = "${{ github.ref_name }}" -replace '^v', ''
+          if ([string]::IsNullOrWhiteSpace($version) -or $version -eq "main") {
+            $version = (Get-Content Cargo.toml | Select-String 'version = "([^"]+)"').Matches[0].Groups[1].Value
+          }
+          Copy-Item $exe.FullName "dist-release/Universal-Gaming-Companion-$version-x64-setup.exe"
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-artifacts
+          path: dist-release/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-linux, build-windows]
+    if: ${{ startsWith(github.ref, 'refs/tags/v') || github.event.inputs.tag != '' }}
+    runs-on: ubuntu-latest
+    env:
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS and Winget manifests
+        shell: bash
+        run: |
+          TAG="${{ github.event.inputs.tag }}"
+          if [ -z "$TAG" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${TAG#v}"
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+          WIN_EXE=$(ls Universal-Gaming-Companion-*-x64-setup.exe | head -n 1)
+          WIN_SHA256=$(sha256sum "$WIN_EXE" | awk '{print toupper($1)}')
+          WIN_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/${WIN_EXE}"
+
+          mkdir -p winget-manifests
+          for f in ../packaging/winget/*.yaml; do
+            sed \
+              -e "s|__VERSION__|${VERSION}|g" \
+              -e "s|__INSTALLER_URL__|${WIN_URL}|g" \
+              -e "s|__INSTALLER_SHA256__|${WIN_SHA256}|g" \
+              "$f" > "winget-manifests/$(basename "$f")"
+          done
+          tar -czf "winget-manifests-${VERSION}.tar.gz" winget-manifests
+          rm -rf winget-manifests
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: release-assets/*
+
+      - name: Submit update to winget-pkgs (if WINGET_TOKEN configured)
+        if: ${{ env.WINGET_TOKEN != '' && startsWith(github.ref, 'refs/tags/v') }}
+        uses: vedantmgoyal9/winget-releaser@main
+        with:
+          identifier: Aokiro112.UniversalGamingCompanion
+          installers-regex: '\.exe$'
+          token: ${{ secrets.WINGET_TOKEN }}
