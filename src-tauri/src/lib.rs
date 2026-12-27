@@ -1,6 +1,9 @@
 pub mod autostart;
 pub mod commands;
 pub mod discovery;
+pub mod identity_service;
+pub mod p2p_service;
+pub mod social_commands;
 pub mod state;
 pub mod tracker_service;
 pub mod tray;
@@ -13,6 +16,9 @@ use tracing_subscriber::EnvFilter;
 use ugc_db::Database;
 use ugc_platform::create_process_inspector;
 
+use crate::discovery::get_or_create_thumbnail;
+use crate::identity_service::ensure_or_load_identity;
+use crate::p2p_service::P2pController;
 use crate::state::AppState;
 use crate::tracker_service::{spawn_tracker_loop, TrackerController};
 
@@ -97,13 +103,18 @@ pub fn run() {
     let recovered = db.recover_interrupted_sessions().unwrap_or(0);
     let inspector: Arc<dyn ugc_platform::ProcessInspector> = Arc::from(create_process_inspector());
     let tracker = Arc::new(TrackerController::new());
+    let (id_info, signing_key) =
+        ensure_or_load_identity(&db, &data_dir).expect("failed to initialize gamer identity");
+    let p2p = Arc::new(P2pController::new(id_info, signing_key));
 
     let app_state = AppState {
         db: db.clone(),
         db_path,
+        data_dir: data_dir.clone(),
         assets_dir,
         inspector: inspector.clone(),
         tracker: tracker.clone(),
+        p2p: p2p.clone(),
         recovered_sessions_on_boot: recovered,
     };
 
@@ -111,6 +122,11 @@ pub fn run() {
         .manage(app_state)
         .register_uri_scheme_protocol("ugcasset", |ctx, request| {
             let state = ctx.app_handle().state::<AppState>();
+            let is_thumb = request
+                .uri()
+                .query()
+                .map(|q| q.contains("thumb=1"))
+                .unwrap_or(false);
             let raw_path = request.uri().path();
             #[cfg(windows)]
             let cleaned = raw_path.trim_start_matches('/');
@@ -128,6 +144,15 @@ pub fn run() {
             };
 
             if let Some(file_path) = allowed {
+                if is_thumb {
+                    if let Some(thumb_bytes) = get_or_create_thumbnail(&state.assets_dir, &file_path) {
+                        return tauri::http::Response::builder()
+                            .status(200)
+                            .header("Content-Type", "image/jpeg")
+                            .body(thumb_bytes)
+                            .unwrap();
+                    }
+                }
                 if let Ok(bytes) = std::fs::read(&file_path) {
                     let mime = match file_path
                         .extension()
@@ -165,7 +190,25 @@ pub fn run() {
             if let Err(e) = tray::setup_tray(&handle) {
                 tracing::warn!("tray initialization skipped: {}", e);
             }
-            spawn_tracker_loop(handle, db, inspector, tracker);
+            spawn_tracker_loop(handle.clone(), db.clone(), inspector, tracker);
+            // Keep P2P dormant unless user explicitly enabled it.
+            if db
+                .list_settings()
+                .ok()
+                .and_then(|s| s.get("p2p.enabled").cloned())
+                .map(|v| v == "true")
+                .unwrap_or(false)
+            {
+                let handle_p2p = handle.clone();
+                let db_p2p = db.clone();
+                let tracker_p2p = handle.state::<AppState>().tracker.clone();
+                let p2p_ctrl = handle.state::<AppState>().p2p.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(e) = p2p_ctrl.ensure_started(handle_p2p, db_p2p, tracker_p2p).await {
+                        tracing::warn!("P2P startup deferred: {}", e);
+                    }
+                });
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -218,6 +261,31 @@ pub fn run() {
             commands::restore_database_backup,
             commands::export_library_data,
             commands::pick_native_path,
+            social_commands::get_social_bootstrap,
+            social_commands::set_peer_username,
+            social_commands::generate_friend_invite,
+            social_commands::export_encrypted_identity_backup,
+            social_commands::import_encrypted_identity_backup,
+            social_commands::revoke_identity_device,
+            social_commands::set_p2p_enabled,
+            social_commands::get_p2p_status,
+            social_commands::search_dht_user,
+            social_commands::send_friend_request,
+            social_commands::respond_friend_request,
+            social_commands::remove_friend,
+            social_commands::block_peer,
+            social_commands::unblock_peer,
+            social_commands::upsert_sharing_permission,
+            social_commands::sync_friend_now,
+            social_commands::compare_with_friend,
+            social_commands::get_friends_leaderboard,
+            social_commands::create_gaming_circle,
+            social_commands::invite_friend_to_circle,
+            social_commands::join_gaming_circle_invite,
+            social_commands::remove_circle_member,
+            social_commands::leave_gaming_circle,
+            social_commands::get_circle_dashboard,
+            social_commands::sync_gaming_circle,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Universal Gaming Companion");

@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -11,6 +12,7 @@ use crate::migrations;
 #[derive(Clone)]
 pub struct Database {
     conn: Arc<Mutex<Connection>>,
+    revision: Arc<AtomicU64>,
 }
 
 impl Database {
@@ -44,7 +46,16 @@ impl Database {
         migrations::run_migrations(&mut conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            revision: Arc::new(AtomicU64::new(1)),
         })
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
+    }
+
+    pub fn bump_revision(&self) {
+        self.revision.fetch_add(1, Ordering::Release);
     }
 
     pub fn with_conn<F, T>(&self, f: F) -> DbResult<T>
@@ -109,6 +120,8 @@ impl Database {
             }
             dst.execute_batch("PRAGMA foreign_keys = ON;")?;
             Ok(())
-        })
+        })?;
+        self.bump_revision();
+        Ok(())
     }
 }

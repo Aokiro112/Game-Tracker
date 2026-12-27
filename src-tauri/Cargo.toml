@@ -12,9 +12,13 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+base64 = { workspace = true }
 chrono = { workspace = true }
 dirs = { workspace = true }
+ed25519-dalek = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+keyring = { workspace = true }
+libp2p = { workspace = true }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -24,6 +28,7 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 ugc-core = { path = "../crates/ugc-core" }
 ugc-db = { path = "../crates/ugc-db" }
+ugc-p2p = { path = "../crates/ugc-p2p" }
 ugc-platform = { path = "../crates/ugc-platform" }
 uuid = { workspace = true }
 walkdir = "2.5"

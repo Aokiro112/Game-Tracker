@@ -15,6 +15,7 @@ import type {
   Collection,
   CompletionStatus,
   GameDetails,
+  PlaySession,
 } from "../types/companion";
 import {
   addLaunchTarget,
@@ -402,6 +403,9 @@ export function GameDetailView({
             </div>
           </div>
         )}
+
+        {/* Per-Game 14-Day Gaming Activity Chart */}
+        <GameActivityChart sessions={details.sessions} />
 
         {/* Two-Column Details & Tracking Config */}
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
@@ -799,6 +803,62 @@ export function GameDetailView({
             </div>
           )}
         </div>
+      </div>
+    </div>
+  );
+}
+
+function GameActivityChart({ sessions }: { sessions: PlaySession[] }) {
+  const days: { date: string; minutes: number }[] = [];
+  const totals = new Map<string, number>();
+  for (const s of sessions) {
+    const day = s.startedAtUtc.slice(0, 10);
+    totals.set(
+      day,
+      (totals.get(day) ?? 0) + Math.round(s.activeDurationSeconds / 60)
+    );
+  }
+  const now = new Date();
+  for (let i = 13; i >= 0; i--) {
+    const d = new Date(now);
+    d.setUTCDate(now.getUTCDate() - i);
+    const key = d.toISOString().slice(0, 10);
+    days.push({ date: key, minutes: totals.get(key) ?? 0 });
+  }
+  const maxMins = Math.max(30, ...days.map((d) => d.minutes));
+
+  return (
+    <div className="rounded-xl border border-white/[0.07] bg-[#131319] p-4">
+      <div className="flex items-center justify-between text-xs">
+        <span className="font-medium text-white">
+          Gaming Activity (Last 14 Days)
+        </span>
+        <span className="text-[11px] text-[#7c7c8a]">Minutes per day</span>
+      </div>
+      <div className="mt-3 flex h-24 items-end gap-1.5">
+        {days.map((d) => {
+          const hPct =
+            d.minutes > 0 ? Math.max(8, Math.round((d.minutes / maxMins) * 100)) : 3;
+          return (
+            <div
+              key={d.date}
+              title={`${d.date}: ${d.minutes}m`}
+              className="flex flex-1 flex-col items-center gap-1"
+            >
+              <div className="flex h-16 w-full items-end">
+                <div
+                  className={`w-full rounded-t ${
+                    d.minutes > 0 ? "bg-[#e11d74]" : "bg-white/[0.06]"
+                  }`}
+                  style={{ height: `${hPct}%` }}
+                />
+              </div>
+              <span className="text-[9px] text-[#6e6e7c]">
+                {d.date.slice(8)}
+              </span>
+            </div>
+          );
+        })}
       </div>
     </div>
   );

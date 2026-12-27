@@ -17,7 +17,7 @@ import type {
   InstallSource,
   LibrarySyncReport,
 } from "../types/companion";
-import { assetUrl, formatDuration, formatSourceLabel } from "../lib/api";
+import { assetThumbUrl, formatDuration, formatSourceLabel } from "../lib/api";
 
 interface LibraryViewProps {
   games: GameLibraryEntry[];
@@ -50,6 +50,7 @@ export function LibraryView({
   const [viewMode, setViewMode] = useState<ViewMode>("poster");
   const [sortBy, setSortBy] = useState<SortField>("title");
   const [search, setSearch] = useState("");
+  const [visibleCount, setVisibleCount] = useState(60);
   const [syncing, setSyncing] = useState(false);
   const [fetchingArt, setFetchingArt] = useState(false);
   const [syncNote, setSyncNote] = useState<string | null>(null);
@@ -301,9 +302,10 @@ export function LibraryView({
           </div>
         ) : viewMode === "poster" ? (
           /* Poster Grid (Screenshot 1 aesthetic) */
+          <>
           <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
-            {filteredGames.map((game) => {
-              const cover = assetUrl(game.coverPath);
+            {filteredGames.slice(0, visibleCount).map((game) => {
+              const cover = assetThumbUrl(game.coverPath);
               return (
                 <button
                   key={game.id}
@@ -392,11 +394,24 @@ export function LibraryView({
               );
             })}
           </div>
+          {visibleCount < filteredGames.length && (
+            <div className="mt-5 text-center">
+              <button
+                type="button"
+                onClick={() => setVisibleCount((c) => c + 60)}
+                className="rounded-lg border border-white/10 bg-[#1a1a22] px-4 py-2 text-xs text-white hover:bg-[#22222c]"
+              >
+                Show more ({filteredGames.length - visibleCount} remaining)
+              </button>
+            </div>
+          )}
+          </>
         ) : (
           /* Detailed Card Grid (Screenshot 3 aesthetic with cover-matched ambient tint) */
+          <>
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-            {filteredGames.map((game) => {
-              const cover = assetUrl(game.coverPath);
+            {filteredGames.slice(0, visibleCount).map((game) => {
+              const cover = assetThumbUrl(game.coverPath);
               const tint = game.dominantColor ?? "#262636";
               return (
                 <button
@@ -488,6 +503,18 @@ export function LibraryView({
               );
             })}
           </div>
+          {visibleCount < filteredGames.length && (
+            <div className="mt-5 text-center">
+              <button
+                type="button"
+                onClick={() => setVisibleCount((c) => c + 60)}
+                className="rounded-lg border border-white/10 bg-[#1a1a22] px-4 py-2 text-xs text-white hover:bg-[#22222c]"
+              >
+                Show more ({filteredGames.length - visibleCount} remaining)
+              </button>
+            </div>
+          )}
+          </>
         )}
       </div>
     </div>

@@ -327,3 +327,305 @@ export interface LibrarySyncReport {
   standaloneDiscovered: number;
   notes: string[];
 }
+
+export type PeerConnectionStatus =
+  | "direct"
+  | "relayed"
+  | "hole_punching"
+  | "connecting"
+  | "offline"
+  | "unreachable";
+
+export type SharingVisibility =
+  | "private"
+  | "friends"
+  | "selected_friends"
+  | "specific_circles";
+
+export interface PeerIdentityInfo {
+  peerId: string;
+  publicKeyB64: string;
+  identityFingerprint: string;
+  gamerId: string;
+  username: string | null;
+  usernameDiscoverable: boolean;
+  keyStorageMode: string;
+  createdAtUtc: string;
+  updatedAtUtc: string;
+}
+
+export interface ConnectedPeerInfo {
+  peerId: string;
+  transportMode: string;
+  remoteAddr: string;
+}
+
+export interface P2pNetworkStatus {
+  running: boolean;
+  localPeerId: string | null;
+  natStatus: string;
+  listenAddrs: string[];
+  externalAddrs: string[];
+  relayReservations: string[];
+  connectedPeers: ConnectedPeerInfo[];
+  dhtRoutingPeers: number;
+  lastError: string | null;
+}
+
+export interface FriendContact {
+  peerId: string;
+  publicKeyB64: string;
+  identityFingerprint: string;
+  gamerId: string;
+  username: string | null;
+  displayName: string;
+  avatarB64: string | null;
+  bio: string | null;
+  connectionStatus: PeerConnectionStatus;
+  lastSeenAddrs: string[];
+  lastSyncUtc: string | null;
+  addedAtUtc: string;
+  updatedAtUtc: string;
+}
+
+export interface FriendRequestRecord {
+  id: string;
+  direction: "incoming" | "outgoing";
+  peerId: string;
+  publicKeyB64: string;
+  identityFingerprint: string;
+  gamerId: string;
+  username: string | null;
+  displayName: string;
+  message: string | null;
+  inviteCode: string | null;
+  status: string;
+  signatureB64: string;
+  createdAtUtc: string;
+  updatedAtUtc: string;
+}
+
+export interface BlockedPeer {
+  peerId: string;
+  username: string | null;
+  displayName: string | null;
+  reason: string | null;
+  blockedAtUtc: string;
+}
+
+export interface SharingPermission {
+  id: string;
+  scopeType: "global" | "friend" | "circle";
+  targetId: string;
+  visibility: SharingVisibility;
+  shareDisplayName: boolean;
+  shareAvatar: boolean;
+  shareBio: boolean;
+  shareTotalPlaytime: boolean;
+  shareGamesPlayed: boolean;
+  shareFavoriteGames: boolean;
+  shareMostPlayed: boolean;
+  shareCompletedGames: boolean;
+  shareIndividualGamePlaytime: boolean;
+  shareCurrentlyPlaying: boolean;
+  shareGamingActivity: boolean;
+  shareMilestones: boolean;
+  revoked: boolean;
+  updatedAtUtc: string;
+}
+
+export interface SharedGameStat {
+  titleKey: string;
+  title: string;
+  playtimeSeconds: number;
+  completionStatus: CompletionStatus;
+  isFavorite: boolean;
+  lastPlayedUtc: string | null;
+}
+
+export interface SharedActivityEvent {
+  id: string;
+  actorPeerId: string;
+  actorDisplayName: string;
+  eventType: string;
+  gameTitle: string | null;
+  detailText: string | null;
+  durationSeconds: number | null;
+  groupId: string | null;
+  visibility: string;
+  occurredAtUtc: string;
+  signatureB64: string | null;
+  isLocal: boolean;
+}
+
+export interface SharedProfileSnapshot {
+  version: number;
+  peerId: string;
+  publicKeyB64: string;
+  gamerId: string;
+  identityFingerprint: string;
+  username: string | null;
+  snapshotVersion: number;
+  generatedAtUtc: string;
+  displayName: string | null;
+  avatarB64: string | null;
+  bio: string | null;
+  totalPlaytimeSeconds: number | null;
+  weeklyPlaytimeSeconds: number | null;
+  monthlyPlaytimeSeconds: number | null;
+  averageSessionSeconds: number | null;
+  currentStreakDays: number | null;
+  gamesPlayedCount: number | null;
+  completedGamesCount: number | null;
+  currentlyPlayingTitle: string | null;
+  favoriteGames: string[];
+  mostPlayedGames: SharedGameStat[];
+  sharedGames: SharedGameStat[];
+  milestones: string[];
+  recentActivity: SharedActivityEvent[];
+  signatureB64: string;
+}
+
+export interface SignedDiscoveryRecord {
+  recordKey: string;
+  peerId: string;
+  username: string | null;
+  gamerId: string;
+  identityFingerprint: string;
+  publicKeyB64: string;
+  addrs: string[];
+  issuedAtUtc: string;
+  expiresAtUtc: string;
+  signatureB64: string;
+}
+
+export interface GamingGroup {
+  id: string;
+  name: string;
+  description: string | null;
+  artworkB64: string | null;
+  accentColor: string;
+  creatorPeerId: string;
+  stateVersion: number;
+  stateUpdatedAtUtc: string;
+  inviteCode: string | null;
+  joinedAtUtc: string;
+  isLeft: boolean;
+}
+
+export interface GroupMemberRecord {
+  groupId: string;
+  peerId: string;
+  publicKeyB64: string;
+  displayName: string;
+  username: string | null;
+  gamerId: string;
+  role: string;
+  membershipStatus: string;
+  version: number;
+  updatedAtUtc: string;
+  signatureB64: string;
+}
+
+export interface GroupMemberSummary {
+  member: GroupMemberRecord;
+  totalPlaytimeSeconds: number;
+  weeklyPlaytimeSeconds: number;
+  monthlyPlaytimeSeconds: number;
+  gamesPlayedCount: number;
+  completedGamesCount: number;
+  currentlyPlayingTitle: string | null;
+  lastSyncUtc: string | null;
+}
+
+export interface GameOverlapPlayer {
+  peerId: string;
+  displayName: string;
+  playtimeSeconds: number;
+  completionStatus: CompletionStatus;
+}
+
+export interface GameOverlapEntry {
+  titleKey: string;
+  title: string;
+  totalGroupSeconds: number;
+  playerCount: number;
+  playedByAll: boolean;
+  players: GameOverlapPlayer[];
+}
+
+export interface GroupDashboard {
+  group: GamingGroup;
+  memberCount: number;
+  combinedPlaytimeSeconds: number;
+  combinedWeeklySeconds: number;
+  combinedMonthlySeconds: number;
+  members: GroupMemberSummary[];
+  mostPlayedGames: GameOverlapEntry[];
+  gamesPlayedByEveryone: GameOverlapEntry[];
+  recentActivity: SharedActivityEvent[];
+}
+
+export interface GameComparisonRow {
+  titleKey: string;
+  title: string;
+  localSeconds: number;
+  friendSeconds: number;
+  combinedSeconds: number;
+  localStatus: CompletionStatus | null;
+  friendStatus: CompletionStatus;
+}
+
+export interface FriendComparisonResult {
+  friend: FriendContact;
+  snapshot: SharedProfileSnapshot | null;
+  localTotalSeconds: number;
+  localWeeklySeconds: number;
+  localMonthlySeconds: number;
+  localCompletedGames: number;
+  localAvgSessionSeconds: number;
+  localStreakDays: number;
+  sharedGameComparisons: GameComparisonRow[];
+}
+
+export interface LeaderboardRow {
+  peerId: string;
+  displayName: string;
+  username: string | null;
+  isLocal: boolean;
+  totalPlaytimeSeconds: number;
+  weeklyPlaytimeSeconds: number;
+  monthlyPlaytimeSeconds: number;
+  completedGamesCount: number;
+  lastSyncUtc: string | null;
+}
+
+export interface FriendDeviceRecord {
+  id: string;
+  ownerPeerId: string;
+  deviceLabel: string;
+  devicePeerId: string;
+  devicePublicKeyB64: string;
+  lastSeenUtc: string | null;
+  isRevoked: boolean;
+  createdAtUtc: string;
+}
+
+export interface GeneratedInviteResult {
+  inviteCode: string;
+  qrSvg: string;
+  expiresAtUtc: string;
+}
+
+export interface SocialBootstrapPayload {
+  identity: PeerIdentityInfo;
+  p2pStatus: P2pNetworkStatus;
+  friends: FriendContact[];
+  requests: FriendRequestRecord[];
+  blocked: BlockedPeer[];
+  permissions: SharingPermission[];
+  snapshots: Record<string, SharedProfileSnapshot>;
+  circles: GamingGroup[];
+  activityFeed: SharedActivityEvent[];
+  devices: FriendDeviceRecord[];
+}

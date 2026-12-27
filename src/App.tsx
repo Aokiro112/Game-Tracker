@@ -1,14 +1,35 @@
-import { useCallback, useEffect, useState } from "react";
-import { ActivityView } from "./components/ActivityView";
-import { BacklogView } from "./components/BacklogView";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { DashboardView } from "./components/DashboardView";
-import { GameDetailView } from "./components/GameDetailView";
 import { LibraryView } from "./components/LibraryView";
-import { ProfileView } from "./components/ProfileView";
 import { RegisterGameModal } from "./components/RegisterGameModal";
-import { SettingsView } from "./components/SettingsView";
 import { Sidebar, type NavTab } from "./components/Sidebar";
-import { StatsView } from "./components/StatsView";
+
+const ActivityView = lazy(() =>
+  import("./components/ActivityView").then((m) => ({ default: m.ActivityView }))
+);
+const BacklogView = lazy(() =>
+  import("./components/BacklogView").then((m) => ({ default: m.BacklogView }))
+);
+const CirclesView = lazy(() =>
+  import("./components/CirclesView").then((m) => ({ default: m.CirclesView }))
+);
+const FriendsView = lazy(() =>
+  import("./components/FriendsView").then((m) => ({ default: m.FriendsView }))
+);
+const GameDetailView = lazy(() =>
+  import("./components/GameDetailView").then((m) => ({
+    default: m.GameDetailView,
+  }))
+);
+const ProfileView = lazy(() =>
+  import("./components/ProfileView").then((m) => ({ default: m.ProfileView }))
+);
+const SettingsView = lazy(() =>
+  import("./components/SettingsView").then((m) => ({ default: m.SettingsView }))
+);
+const StatsView = lazy(() =>
+  import("./components/StatsView").then((m) => ({ default: m.StatsView }))
+);
 import {
   createCollection,
   deleteCollection,
@@ -212,6 +233,13 @@ export function App() {
       />
 
       <main className="min-w-0 flex-1 bg-[#0b0b0f]">
+        <Suspense
+          fallback={
+            <div className="flex h-full items-center justify-center text-xs text-[#7c7c8a]">
+              Loading view...
+            </div>
+          }
+        >
         {selectedGameId ? (
           <GameDetailView
             gameId={selectedGameId}
@@ -256,6 +284,10 @@ export function App() {
           />
         ) : activeTab === "backlog" ? (
           <BacklogView games={data.games} onSelectGame={handleSelectGame} />
+        ) : activeTab === "friends" ? (
+          <FriendsView />
+        ) : activeTab === "circles" ? (
+          <CirclesView />
         ) : activeTab === "profile" ? (
           <ProfileView
             profile={data.profile}
@@ -275,6 +307,7 @@ export function App() {
             onReload={loadState}
           />
         )}
+        </Suspense>
       </main>
 
       <RegisterGameModal

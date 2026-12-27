@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { GameLibraryEntry, PlaySession } from "../types/companion";
 import {
   discardSession,
@@ -20,7 +21,9 @@ export function ActivityView({
   onSelectGame,
   onChanged,
 }: ActivityViewProps) {
+  const [visibleCount, setVisibleCount] = useState(40);
   const gameMap = new Map(games.map((g) => [g.id, g]));
+  const visibleSessions = sessions.slice(0, visibleCount);
 
   return (
     <div className="h-full overflow-y-auto p-6">
@@ -39,7 +42,7 @@ export function ActivityView({
           </p>
         ) : (
           <div className="divide-y divide-white/[0.05]">
-            {sessions.map((s) => {
+            {visibleSessions.map((s) => {
               const game = gameMap.get(s.gameId);
               return (
                 <div
@@ -107,6 +110,17 @@ export function ActivityView({
                 </div>
               );
             })}
+            {visibleCount < sessions.length && (
+              <div className="pt-3 text-center">
+                <button
+                  type="button"
+                  onClick={() => setVisibleCount((c) => c + 40)}
+                  className="rounded-lg border border-white/10 bg-[#1a1a22] px-4 py-1.5 text-xs text-white hover:bg-[#22222c]"
+                >
+                  Load more ({sessions.length - visibleCount} remaining)
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>

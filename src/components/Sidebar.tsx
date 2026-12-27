@@ -6,6 +6,7 @@ import {
   ChevronRight,
   FolderPlus,
   Gamepad2,
+  Layers,
   LayoutGrid,
   Library,
   ListChecks,
@@ -16,6 +17,7 @@ import {
   Shuffle,
   Trash2,
   User,
+  Users,
 } from "lucide-react";
 import { useState } from "react";
 import type {
@@ -35,6 +37,8 @@ export type NavTab =
   | "stats"
   | "activity"
   | "backlog"
+  | "friends"
+  | "circles"
   | "profile"
   | "settings";
 
@@ -116,6 +120,8 @@ export function Sidebar({
     { id: "stats", label: "Statistics", icon: BarChart3 },
     { id: "activity", label: "Activity", icon: Activity },
     { id: "backlog", label: "Backlog", icon: ListChecks },
+    { id: "friends", label: "Friends", icon: Users },
+    { id: "circles", label: "Gaming Circles", icon: Layers },
     { id: "profile", label: "Profile", icon: User },
   ];
 

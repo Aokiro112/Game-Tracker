@@ -4,12 +4,14 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use tauri::{AppHandle, Emitter};
+use ugc_core::social::SharedActivityEvent;
 use ugc_core::{
-    ActiveSessionInfo, SessionStatus, TrackerAction, TrackerStatusSnapshot, TrackingConfig,
-    TrackingCoordinator,
+    ActiveSessionInfo, GameInstallation, GameLaunchTarget, ProcessExclusion, SessionStatus,
+    TrackerAction, TrackerStatusSnapshot, TrackingConfig, TrackingCoordinator,
 };
 use ugc_db::Database;
 use ugc_platform::ProcessInspector;
+use uuid::Uuid;
 
 pub struct TrackerController {
     pub coordinator: Mutex<TrackingCoordinator>,
@@ -35,15 +37,10 @@ impl TrackerController {
             .map(|v| v == "true")
             .unwrap_or(true);
 
-        let games: HashMap<String, String> = db
-            .list_library_entries()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|g| (g.id, g.title))
-            .collect();
+        // Lightweight ID->title map query instead of full library join.
+        let games: HashMap<String, String> = db.list_game_titles_map().unwrap_or_default();
 
         let guard = self.coordinator.lock().expect("tracker mutex poisoned");
-        let now = Utc::now();
         let active_sessions = guard
             .active_sessions()
             .into_iter()
@@ -66,7 +63,6 @@ impl TrackerController {
             })
             .collect();
 
-        let _ = now;
         TrackerStatusSnapshot {
             tracking_enabled,
             globally_paused: guard.is_globally_paused(),
@@ -94,6 +90,14 @@ impl TrackerController {
     }
 }
 
+struct CachedTrackerInputs {
+    revision: u64,
+    settings: HashMap<String, String>,
+    targets: Vec<GameLaunchTarget>,
+    installations: Vec<GameInstallation>,
+    exclusions: Vec<ProcessExclusion>,
+}
+
 pub fn spawn_tracker_loop(
     app: AppHandle,
     db: Database,
@@ -102,38 +106,79 @@ pub fn spawn_tracker_loop(
 ) {
     tauri::async_runtime::spawn(async move {
         let mut last_emit = Instant::now();
+        let mut last_tick_utc = Utc::now();
+        let mut last_tick_mono = Instant::now();
+
+        let mut cache = CachedTrackerInputs {
+            revision: 0,
+            settings: HashMap::new(),
+            targets: Vec::new(),
+            installations: Vec::new(),
+            exclusions: Vec::new(),
+        };
+
         loop {
-            let settings = db.list_settings().unwrap_or_default();
-            let tracking_enabled = settings
+            // Reload SQLite inputs ONLY when database revision bumped (zero DB reads on idle ticks).
+            let cur_rev = db.revision();
+            if cur_rev != cache.revision {
+                cache.settings = db.list_settings().unwrap_or_default();
+                cache.targets = db.list_launch_targets().unwrap_or_default();
+                cache.installations = db.list_installations().unwrap_or_default();
+                cache.exclusions = db.list_process_exclusions().unwrap_or_default();
+                cache.revision = cur_rev;
+            }
+
+            let tracking_enabled = cache
+                .settings
                 .get("tracking.enabled")
                 .map(|v| v == "true")
                 .unwrap_or(true);
-            let idle_ms: u64 = settings
+            let idle_ms: u64 = cache
+                .settings
                 .get("tracking.poll_interval_idle_ms")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(2500)
                 .clamp(1000, 15000);
-            let active_ms: u64 = settings
+            let active_ms: u64 = cache
+                .settings
                 .get("tracking.poll_interval_active_ms")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(1500)
                 .clamp(800, 10000);
-            let idle_detection = settings
+            let idle_detection = cache
+                .settings
                 .get("tracking.idle_detection_enabled")
                 .map(|v| v == "true")
                 .unwrap_or(false);
-            let idle_timeout_secs: u64 = settings
+            let idle_timeout_secs: u64 = cache
+                .settings
                 .get("tracking.idle_timeout_seconds")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(300)
                 .clamp(30, 3600);
 
-            let has_active = if tracking_enabled {
-                if let Ok(processes) = inspector.enumerate_processes() {
-                    let targets = db.list_launch_targets().unwrap_or_default();
-                    let installations = db.list_installations().unwrap_or_default();
-                    let exclusions = db.list_process_exclusions().unwrap_or_default();
+            let now_utc = Utc::now();
+            let now_mono = Instant::now();
 
+            // OS Sleep / Resume guard: if wall-clock or monotonic clock jumped by >45s between polls,
+            // do not credit system suspend downtime as active playtime.
+            let wall_gap = (now_utc - last_tick_utc).num_seconds();
+            let mono_gap = now_mono.saturating_duration_since(last_tick_mono).as_secs();
+            let effective_mono = if wall_gap > 45 || mono_gap > 45 {
+                tracing::info!(
+                    "Detected OS sleep/suspend gap (wall={}s, mono={}s); clamping active delta to prevent downtime inflation.",
+                    wall_gap,
+                    mono_gap
+                );
+                last_tick_mono + Duration::from_millis(active_ms)
+            } else {
+                now_mono
+            };
+            last_tick_utc = now_utc;
+            last_tick_mono = now_mono;
+
+            let has_active = if tracking_enabled && !cache.targets.is_empty() {
+                if let Ok(processes) = inspector.enumerate_processes() {
                     let config = TrackingConfig {
                         exit_grace_period: Duration::from_secs(5),
                         heartbeat_interval: Duration::from_secs(15),
@@ -153,13 +198,13 @@ pub fn spawn_tracker_loop(
                         let mut guard = controller.coordinator.lock().expect("tracker mutex poisoned");
                         let actions = guard.process_tick(
                             &processes,
-                            &targets,
-                            &installations,
-                            &exclusions,
+                            &cache.targets,
+                            &cache.installations,
+                            &cache.exclusions,
                             &config,
                             user_idle,
-                            Utc::now(),
-                            Instant::now(),
+                            now_utc,
+                            effective_mono,
                         );
                         (actions, guard.has_active_sessions())
                     };
@@ -217,6 +262,7 @@ fn apply_actions(db: &Database, actions: &[TrackerAction]) {
                         root_exe_path.as_deref(),
                         "primary",
                     );
+                    record_local_session_activity(db, &session.game_id, "started_game", None);
                 }
             }
             TrackerAction::SessionHeartbeat {
@@ -282,8 +328,51 @@ fn apply_actions(db: &Database, actions: &[TrackerAction]) {
             TrackerAction::SessionEnded { session } => {
                 if let Err(e) = db.finalize_session(session) {
                     tracing::error!("failed to finalize session: {}", e);
+                } else if session.active_duration_seconds >= 60 {
+                    record_local_session_activity(
+                        db,
+                        &session.game_id,
+                        "finished_session",
+                        Some(session.active_duration_seconds),
+                    );
                 }
             }
         }
     }
+}
+
+fn record_local_session_activity(
+    db: &Database,
+    game_id: &str,
+    event_type: &str,
+    duration_seconds: Option<i64>,
+) {
+    let Ok(Some(game)) = db.get_game(game_id) else {
+        return;
+    };
+    let peer_id = db
+        .get_peer_identity()
+        .ok()
+        .flatten()
+        .map(|(p, _)| p.peer_id)
+        .unwrap_or_else(|| "local".to_string());
+    let display_name = db
+        .get_local_profile()
+        .map(|p| p.display_name)
+        .unwrap_or_else(|_| "Player".to_string());
+    let evt = SharedActivityEvent {
+        id: Uuid::new_v4().to_string(),
+        actor_peer_id: peer_id,
+        actor_display_name: display_name,
+        event_type: event_type.to_string(),
+        game_title: Some(game.title),
+        detail_text: None,
+        duration_seconds,
+        group_id: None,
+        visibility: "friends".to_string(),
+        occurred_at_utc: Utc::now(),
+        signature_b64: None,
+        is_local: true,
+    };
+    let _ = db.record_activity_event(&evt);
 }

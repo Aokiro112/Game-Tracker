@@ -1,14 +1,30 @@
-import { Download, ImagePlus, Save, Trash2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import {
+  Copy,
+  Download,
+  ImagePlus,
+  KeyRound,
+  Save,
+  ShieldCheck,
+  Trash2,
+  Upload,
+} from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
 import type {
+  FriendDeviceRecord,
   GameLibraryEntry,
   LibrarySummaryStats,
   LocalProfile,
+  PeerIdentityInfo,
 } from "../types/companion";
 import {
   assetUrl,
+  exportEncryptedIdentityBackup,
   formatDuration,
+  getSocialBootstrap,
+  importEncryptedIdentityBackup,
   pickNativePath,
+  revokeIdentityDevice,
+  setPeerUsername,
   setProfileAvatar,
   updateLocalProfile,
 } from "../lib/api";
@@ -41,6 +57,31 @@ export function ProfileView({
   );
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [peerIdentity, setPeerIdentity] = useState<PeerIdentityInfo | null>(
+    null
+  );
+  const [devices, setDevices] = useState<FriendDeviceRecord[]>([]);
+  const [usernameInput, setUsernameInput] = useState("");
+  const [discoverable, setDiscoverable] = useState(false);
+  const [backupPassphrase, setBackupPassphrase] = useState("");
+  const [importBackupText, setImportBackupText] = useState("");
+  const [importPassphrase, setImportPassphrase] = useState("");
+
+  const loadIdentity = useCallback(async () => {
+    try {
+      const social = await getSocialBootstrap();
+      setPeerIdentity(social.identity);
+      setDevices(social.devices);
+      setUsernameInput(social.identity.username ?? "");
+      setDiscoverable(social.identity.usernameDiscoverable);
+    } catch {
+      // ignore if social backend not yet ready
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadIdentity();
+  }, [loadIdentity]);
 
   useEffect(() => {
     setAvatarPath(profile.avatarPath);
@@ -177,6 +218,58 @@ export function ProfileView({
     link.download = `${(displayName || "player").toLowerCase().replace(/\s+/g, "-")}-gamer-card.png`;
     link.href = canvas.toDataURL("image/png");
     link.click();
+  }
+
+  async function handleSaveUsername(e: React.FormEvent) {
+    e.preventDefault();
+    setStatusMsg(null);
+    try {
+      const updated = await setPeerUsername(
+        usernameInput.trim() || null,
+        discoverable
+      );
+      setPeerIdentity(updated);
+      setStatusMsg("Cryptographic username & discovery preference saved.");
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleExportBackup() {
+    setStatusMsg(null);
+    try {
+      const json = await exportEncryptedIdentityBackup(backupPassphrase);
+      const blob = new Blob([json], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${peerIdentity?.gamerId ?? "ugc-identity"}.ugcid`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setBackupPassphrase("");
+      setStatusMsg("Encrypted identity backup downloaded (.ugcid).");
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleImportBackup(e: React.FormEvent) {
+    e.preventDefault();
+    setStatusMsg(null);
+    try {
+      const info = await importEncryptedIdentityBackup(
+        importBackupText,
+        importPassphrase
+      );
+      setPeerIdentity(info);
+      setImportBackupText("");
+      setImportPassphrase("");
+      await onUpdated();
+      await loadIdentity();
+      setStatusMsg("Identity restored and activated from encrypted backup.");
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : String(err));
+    }
   }
 
   const avatarSrc = assetUrl(avatarPath);
@@ -434,6 +527,185 @@ export function ProfileView({
           </div>
         </div>
       </div>
+
+      {/* Cryptographic Identity & Portability */}
+      {peerIdentity && (
+        <div className="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-2">
+          <div className="rounded-xl border border-white/[0.07] bg-[#131319] p-5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-sm font-semibold text-white">
+                <ShieldCheck className="h-4 w-4 text-emerald-400" />
+                Cryptographic Gamer Identity (Ed25519)
+              </div>
+              <span className="rounded bg-white/[0.06] px-2 py-0.5 text-[10px] text-[#a1a1aa]">
+                Storage: {peerIdentity.keyStorageMode}
+              </span>
+            </div>
+
+            <div className="mt-3 space-y-2 rounded-lg border border-white/[0.06] bg-[#0e0e13] p-3 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[#7c7c8a]">Gamer ID</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(peerIdentity.gamerId);
+                    setStatusMsg("Gamer ID copied.");
+                  }}
+                  className="flex items-center gap-1 font-mono text-white hover:text-[#f472b6]"
+                >
+                  {peerIdentity.gamerId}
+                  <Copy className="h-3 w-3" />
+                </button>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[#7c7c8a]">Fingerprint</span>
+                <span className="font-mono text-emerald-300">
+                  #{peerIdentity.identityFingerprint}
+                </span>
+              </div>
+              <div>
+                <span className="text-[#7c7c8a]">Permanent Peer ID</span>
+                <div className="mt-0.5 break-all font-mono text-[10px] text-[#b4b4c0]">
+                  {peerIdentity.peerId}
+                </div>
+              </div>
+            </div>
+
+            <form onSubmit={handleSaveUsername} className="mt-4 space-y-3">
+              <div>
+                <label className="mb-1 block text-[11px] text-[#8e8e9c]">
+                  Username Alias (resolved via signed DHT records, authenticated by Peer ID)
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    value={usernameInput}
+                    onChange={(e) => setUsernameInput(e.target.value)}
+                    placeholder="mayank7"
+                    className="flex-1 rounded-lg border border-white/10 bg-[#0e0e13] px-3 py-1.5 text-xs text-white outline-none focus:border-[#e11d74]"
+                  />
+                  <button
+                    type="submit"
+                    className="rounded-lg bg-white/10 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/15"
+                  >
+                    Save Alias
+                  </button>
+                </div>
+              </div>
+
+              <label className="flex cursor-pointer items-start gap-2.5 text-xs text-[#b4b4c0]">
+                <input
+                  type="checkbox"
+                  checked={discoverable}
+                  onChange={(e) => setDiscoverable(e.target.checked)}
+                  className="mt-0.5"
+                />
+                <span>
+                  Opt in to Kademlia DHT username discovery (lets friends search{" "}
+                  <span className="font-mono text-white">
+                    @{usernameInput || "username"}
+                  </span>{" "}
+                  with collision fingerprint{" "}
+                  <span className="font-mono text-emerald-300">
+                    #{peerIdentity.identityFingerprint}
+                  </span>
+                  ).
+                </span>
+              </label>
+            </form>
+          </div>
+
+          <div className="rounded-xl border border-white/[0.07] bg-[#131319] p-5">
+            <div className="flex items-center gap-2 text-sm font-semibold text-white">
+              <KeyRound className="h-4 w-4 text-[#f472b6]" />
+              Encrypted Backup, Migration & Devices
+            </div>
+            <p className="mt-1 text-[11px] text-[#7c7c8a]">
+              Private keys never leave your device unencrypted. Back up with
+              Argon2id + ChaCha20-Poly1305 to migrate to another PC.
+            </p>
+
+            <div className="mt-3 flex gap-2">
+              <input
+                type="password"
+                value={backupPassphrase}
+                onChange={(e) => setBackupPassphrase(e.target.value)}
+                placeholder="Backup passphrase (8+ chars)"
+                className="flex-1 rounded-lg border border-white/10 bg-[#0e0e13] px-3 py-1.5 text-xs text-white outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => void handleExportBackup()}
+                className="flex items-center gap-1.5 rounded-lg bg-[#e11d74] px-3 py-1.5 text-xs font-medium text-white hover:opacity-90"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Export Key
+              </button>
+            </div>
+
+            <form onSubmit={handleImportBackup} className="mt-4 space-y-2 border-t border-white/[0.06] pt-3">
+              <textarea
+                rows={2}
+                value={importBackupText}
+                onChange={(e) => setImportBackupText(e.target.value)}
+                placeholder="Paste .ugcid encrypted backup JSON to migrate/restore identity..."
+                className="w-full rounded-lg border border-white/10 bg-[#0e0e13] px-3 py-1.5 font-mono text-[10px] text-white outline-none"
+              />
+              <div className="flex gap-2">
+                <input
+                  type="password"
+                  value={importPassphrase}
+                  onChange={(e) => setImportPassphrase(e.target.value)}
+                  placeholder="Restore passphrase"
+                  className="flex-1 rounded-lg border border-white/10 bg-[#0e0e13] px-3 py-1.5 text-xs text-white outline-none"
+                />
+                <button
+                  type="submit"
+                  className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-[#1a1a22] px-3 py-1.5 text-xs text-white hover:bg-[#22222c]"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  Import Identity
+                </button>
+              </div>
+            </form>
+
+            {devices.length > 0 && (
+              <div className="mt-4 border-t border-white/[0.06] pt-3">
+                <div className="text-[11px] font-semibold text-[#8e8e9c] uppercase">
+                  Registered Devices ({devices.length})
+                </div>
+                <div className="mt-2 space-y-1.5">
+                  {devices.map((d) => (
+                    <div
+                      key={d.id}
+                      className="flex items-center justify-between rounded border border-white/[0.05] bg-[#0e0e13] px-2.5 py-1.5 text-[11px]"
+                    >
+                      <span className="truncate text-white">
+                        {d.deviceLabel}{" "}
+                        <span className="font-mono text-[#6e6e7c]">
+                          ({d.devicePeerId.slice(0, 14)}...)
+                        </span>
+                      </span>
+                      {d.isRevoked ? (
+                        <span className="text-rose-400">Revoked</span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void revokeIdentityDevice(d.id).then(loadIdentity)
+                          }
+                          className="text-[#8e8e9c] hover:text-rose-300"
+                        >
+                          Revoke
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

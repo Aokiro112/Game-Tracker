@@ -5,6 +5,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use image::GenericImageView;
 use serde::Deserialize;
+use ugc_core::launchers::{
+    parse_epic_item_manifest, parse_gog_info, parse_heroic_gog_installed,
+    parse_heroic_legendary_installed, parse_lutris_game_yml, DiscoveredLauncherGame,
+};
 use ugc_core::steam::{
     default_steam_roots, find_steam_cached_artwork, parse_app_manifest_acf,
     parse_library_folders_vdf,
@@ -193,7 +197,185 @@ pub fn sync_steam_and_directories(
         }
     }
 
+    // 3. Progressive discovery for Heroic, Epic, GOG, and Lutris
+    let mut launcher_games: Vec<DiscoveredLauncherGame> = Vec::new();
+    collect_heroic_games(&mut launcher_games);
+    collect_epic_games(&mut launcher_games);
+    collect_gog_games(&mut launcher_games);
+    collect_lutris_games(&mut launcher_games);
+
+    for item in launcher_games {
+        if !item.install_dir.exists() {
+            continue;
+        }
+        let exe = item
+            .executable_path
+            .filter(|p| p.exists())
+            .or_else(|| find_primary_executable(&item.install_dir));
+        if let Ok((game_id, created)) = db.upsert_discovered_game(
+            &item.title,
+            item.source,
+            item.external_id.as_deref(),
+            &item.install_dir.to_string_lossy(),
+            item.wine_prefix.as_deref().and_then(|p| p.to_str()),
+            exe.as_deref().and_then(|p| p.to_str()),
+            None,
+            None,
+            None,
+        ) {
+            let _ = try_attach_local_artwork(
+                db,
+                assets_root,
+                &game_id,
+                &item.title,
+                &item.install_dir,
+            );
+            if created {
+                report.games_discovered += 1;
+            } else {
+                report.games_updated += 1;
+            }
+        }
+    }
+
     Ok(report)
+}
+
+fn collect_heroic_games(out: &mut Vec<DiscoveredLauncherGame>) {
+    let mut cfg_roots = Vec::new();
+    if let Some(cfg) = dirs::config_dir() {
+        cfg_roots.push(cfg.join("heroic"));
+    }
+    if let Some(home) = dirs::home_dir() {
+        cfg_roots.push(home.join(".var/app/com.heroicgameslauncher.hgl/config/heroic"));
+    }
+    for root in cfg_roots {
+        let legendary = root.join("legendaryConfig/legendary/installed.json");
+        if let Ok(raw) = fs::read_to_string(legendary) {
+            out.extend(parse_heroic_legendary_installed(&raw));
+        }
+        let gog = root.join("gog_store/installed.json");
+        if let Ok(raw) = fs::read_to_string(gog) {
+            out.extend(parse_heroic_gog_installed(&raw));
+        }
+    }
+}
+
+fn collect_epic_games(out: &mut Vec<DiscoveredLauncherGame>) {
+    #[cfg(target_os = "windows")]
+    let manifest_dirs = vec![PathBuf::from(
+        r"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests",
+    )];
+    #[cfg(not(target_os = "windows"))]
+    let manifest_dirs: Vec<PathBuf> = Vec::new();
+
+    for dir in manifest_dirs {
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.extension().and_then(|e| e.to_str()) == Some("item") {
+                    if let Ok(raw) = fs::read_to_string(&p) {
+                        if let Some(g) = parse_epic_item_manifest(&raw) {
+                            out.push(g);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn collect_gog_games(out: &mut Vec<DiscoveredLauncherGame>) {
+    let mut gog_roots = Vec::new();
+    if let Some(home) = dirs::home_dir() {
+        gog_roots.push(home.join("GOG Games"));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        gog_roots.push(PathBuf::from(r"C:\GOG Games"));
+        gog_roots.push(PathBuf::from(r"C:\Program Files (x86)\GOG Galaxy\Games"));
+    }
+    for root in gog_roots {
+        let Ok(subdirs) = fs::read_dir(root) else {
+            continue;
+        };
+        for sub in subdirs.flatten() {
+            let dir = sub.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            if let Ok(files) = fs::read_dir(&dir) {
+                for f in files.flatten() {
+                    let name = f.file_name();
+                    let s = name.to_string_lossy();
+                    if s.starts_with("goggame-") && s.ends_with(".info") {
+                        if let Ok(raw) = fs::read_to_string(f.path()) {
+                            if let Some(g) = parse_gog_info(&raw, &dir) {
+                                out.push(g);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn collect_lutris_games(out: &mut Vec<DiscoveredLauncherGame>) {
+    let Some(home) = dirs::home_dir() else {
+        return;
+    };
+    let yml_dir = home.join(".local/share/lutris/games");
+    let Ok(entries) = fs::read_dir(yml_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.extension().and_then(|e| e.to_str()) != Some("yml") {
+            continue;
+        }
+        let slug = p
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("lutris-game");
+        if let Ok(raw) = fs::read_to_string(&p) {
+            if let Some(g) = parse_lutris_game_yml(&raw, slug) {
+                out.push(g);
+            }
+        }
+    }
+}
+
+/// Return cached 280x420 JPEG thumbnail bytes for `original_path` under `assets_root/thumbs/`,
+/// generating it lazily on disk so library grids avoid retaining full-resolution bitmaps in WebView RAM.
+pub fn get_or_create_thumbnail(assets_root: &Path, original_path: &Path) -> Option<Vec<u8>> {
+    let thumb_dir = assets_root.join("thumbs");
+    let key_str = original_path.to_string_lossy();
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in key_str.as_bytes() {
+        hash ^= u64::from(*b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    let thumb_path = thumb_dir.join(format!("{hash:016x}_280.jpg"));
+    if thumb_path.exists() {
+        if let Ok(bytes) = fs::read(&thumb_path) {
+            return Some(bytes);
+        }
+    }
+
+    let img = image::open(original_path).ok()?;
+    let resized = img.thumbnail(280, 420);
+    let mut out_bytes = Vec::new();
+    if resized
+        .write_to(&mut std::io::Cursor::new(&mut out_bytes), image::ImageFormat::Jpeg)
+        .is_err()
+    {
+        return None;
+    }
+    let _ = fs::create_dir_all(&thumb_dir);
+    let _ = fs::write(&thumb_path, &out_bytes);
+    Some(out_bytes)
 }
 
 /// 100% offline artwork check for standalone/local games:

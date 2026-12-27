@@ -148,6 +148,7 @@ impl Database {
             tx.commit()?;
             Ok(())
         })?;
+        self.bump_revision();
 
         self.get_library_entry(&game_id)?
             .ok_or_else(|| DbError::NotFound(game_id))
@@ -172,7 +173,7 @@ impl Database {
         let now = Utc::now().to_rfc3339();
         let sort_title = title.trim().to_ascii_lowercase();
 
-        self.with_conn(|conn| {
+        let res = self.with_conn(|conn| {
             let tx = conn.transaction()?;
 
             // 1. Check if installation already exists
@@ -253,7 +254,9 @@ impl Database {
 
             tx.commit()?;
             Ok((game_id, created_new))
-        })
+        })?;
+        self.bump_revision();
+        Ok(res)
     }
 
     pub fn get_library_entry(&self, game_id: &str) -> DbResult<Option<GameLibraryEntry>> {
@@ -724,7 +727,9 @@ impl Database {
         self.with_conn(|conn| {
             conn.execute("DELETE FROM games WHERE id = ?1", params![game_id])?;
             Ok(())
-        })
+        })?;
+        self.bump_revision();
+        Ok(())
     }
 
     pub fn add_launch_target(&self, input: AddLaunchTargetInput) -> DbResult<GameLaunchTarget> {
@@ -741,7 +746,7 @@ impl Database {
         let now = Utc::now();
         let now_s = now.to_rfc3339();
 
-        self.with_conn(|conn| {
+        let res = self.with_conn(|conn| {
             conn.execute(
                 "INSERT INTO game_launch_targets (
                     id, game_id, installation_id, label, executable_path, executable_name,
@@ -772,7 +777,9 @@ impl Database {
                 is_enabled: true,
                 created_at_utc: now,
             })
-        })
+        })?;
+        self.bump_revision();
+        Ok(res)
     }
 
     pub fn toggle_launch_target(&self, target_id: &str, enabled: bool) -> DbResult<()> {
@@ -782,14 +789,18 @@ impl Database {
                 params![target_id, i64::from(enabled)],
             )?;
             Ok(())
-        })
+        })?;
+        self.bump_revision();
+        Ok(())
     }
 
     pub fn delete_launch_target(&self, target_id: &str) -> DbResult<()> {
         self.with_conn(|conn| {
             conn.execute("DELETE FROM game_launch_targets WHERE id = ?1", params![target_id])?;
             Ok(())
-        })
+        })?;
+        self.bump_revision();
+        Ok(())
     }
 
     pub fn list_collections(&self) -> DbResult<Vec<Collection>> {
@@ -970,7 +981,9 @@ impl Database {
                 params![trimmed, match_type, reason, now],
             )?;
             Ok(())
-        })
+        })?;
+        self.bump_revision();
+        Ok(())
     }
 
     pub fn remove_process_exclusion(&self, id: i64) -> DbResult<()> {
@@ -980,7 +993,9 @@ impl Database {
                 params![id],
             )?;
             Ok(())
-        })
+        })?;
+        self.bump_revision();
+        Ok(())
     }
 
     pub fn insert_session(&self, session: &PlaySession) -> DbResult<()> {
@@ -1367,6 +1382,20 @@ impl Database {
         })
     }
 
+    pub fn list_game_titles_map(&self) -> DbResult<HashMap<String, String>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare("SELECT id, title FROM games WHERE is_hidden = 0")?;
+            let rows =
+                stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+            let mut map = HashMap::new();
+            for item in rows {
+                let (id, title) = item?;
+                map.insert(id, title);
+            }
+            Ok(map)
+        })
+    }
+
     pub fn set_setting(&self, key: &str, value: &str) -> DbResult<()> {
         let now = Utc::now().to_rfc3339();
         self.with_conn(|conn| {
@@ -1377,7 +1406,9 @@ impl Database {
                 params![key, value, now],
             )?;
             Ok(())
-        })
+        })?;
+        self.bump_revision();
+        Ok(())
     }
 
     pub fn list_recent_sessions(&self, limit: i64) -> DbResult<Vec<PlaySession>> {
@@ -1631,7 +1662,7 @@ mod tests {
     fn migrations_apply_and_seed_defaults() {
         let db = Database::open_in_memory().expect("in-memory db should open");
         db.with_conn(|conn| {
-            assert_eq!(current_schema_version(conn)?, 1);
+            assert_eq!(current_schema_version(conn)?, 2);
             Ok(())
         })
         .unwrap();

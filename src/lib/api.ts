@@ -5,13 +5,24 @@ import type {
   AppResourceUsage,
   BootstrapPayload,
   Collection,
+  FriendComparisonResult,
+  FriendRequestRecord,
   GameDetails,
   GameLaunchTarget,
   GameLibraryEntry,
+  GamingGroup,
+  GeneratedInviteResult,
+  GroupDashboard,
+  LeaderboardRow,
   LibrarySyncReport,
   LocalProfile,
+  P2pNetworkStatus,
+  PeerIdentityInfo,
   ProcessProbeResult,
   RegisterGamePayload,
+  SharingPermission,
+  SignedDiscoveryRecord,
+  SocialBootstrapPayload,
   TrackerStatusSnapshot,
   UpdateGamePayload,
   UpdateProfilePayload,
@@ -208,6 +219,160 @@ export function subscribeTrackerUpdates(
   return listen<TrackerStatusSnapshot>("tracker://update", (event) =>
     cb(event.payload)
   );
+}
+
+export function subscribeP2pUpdates(cb: () => void): Promise<UnlistenFn> {
+  return listen("p2p://update", () => cb());
+}
+
+export function getSocialBootstrap(): Promise<SocialBootstrapPayload> {
+  return invoke<SocialBootstrapPayload>("get_social_bootstrap");
+}
+
+export function setPeerUsername(
+  username: string | null,
+  discoverable: boolean
+): Promise<PeerIdentityInfo> {
+  return invoke<PeerIdentityInfo>("set_peer_username", {
+    username,
+    discoverable,
+  });
+}
+
+export function generateFriendInvite(
+  ttlHours?: number
+): Promise<GeneratedInviteResult> {
+  return invoke<GeneratedInviteResult>("generate_friend_invite", { ttlHours });
+}
+
+export function exportEncryptedIdentityBackup(
+  passphrase: string
+): Promise<string> {
+  return invoke<string>("export_encrypted_identity_backup", { passphrase });
+}
+
+export function importEncryptedIdentityBackup(
+  backupJson: string,
+  passphrase: string
+): Promise<PeerIdentityInfo> {
+  return invoke<PeerIdentityInfo>("import_encrypted_identity_backup", {
+    backupJson,
+    passphrase,
+  });
+}
+
+export function revokeIdentityDevice(deviceId: string): Promise<void> {
+  return invoke<void>("revoke_identity_device", { deviceId });
+}
+
+export function setP2pEnabled(enabled: boolean): Promise<P2pNetworkStatus> {
+  return invoke<P2pNetworkStatus>("set_p2p_enabled", { enabled });
+}
+
+export function getP2pStatus(): Promise<P2pNetworkStatus> {
+  return invoke<P2pNetworkStatus>("get_p2p_status");
+}
+
+export function searchDhtUser(query: string): Promise<SignedDiscoveryRecord> {
+  return invoke<SignedDiscoveryRecord>("search_dht_user", { query });
+}
+
+export function sendFriendRequest(
+  targetInput: string,
+  message?: string
+): Promise<FriendRequestRecord> {
+  return invoke<FriendRequestRecord>("send_friend_request", {
+    targetInput,
+    message,
+  });
+}
+
+export function respondFriendRequest(
+  requestId: string,
+  accept: boolean
+): Promise<void> {
+  return invoke<void>("respond_friend_request", { requestId, accept });
+}
+
+export function removeFriend(peerId: string): Promise<void> {
+  return invoke<void>("remove_friend", { peerId });
+}
+
+export function blockPeer(peerId: string, reason?: string): Promise<void> {
+  return invoke<void>("block_peer", { peerId, reason });
+}
+
+export function unblockPeer(peerId: string): Promise<void> {
+  return invoke<void>("unblock_peer", { peerId });
+}
+
+export function upsertSharingPermission(
+  permission: SharingPermission
+): Promise<void> {
+  return invoke<void>("upsert_sharing_permission", { permission });
+}
+
+export function syncFriendNow(peerId: string): Promise<boolean> {
+  return invoke<boolean>("sync_friend_now", { peerId });
+}
+
+export function compareWithFriend(
+  peerId: string
+): Promise<FriendComparisonResult> {
+  return invoke<FriendComparisonResult>("compare_with_friend", { peerId });
+}
+
+export function getFriendsLeaderboard(): Promise<LeaderboardRow[]> {
+  return invoke<LeaderboardRow[]>("get_friends_leaderboard");
+}
+
+export function createGamingCircle(
+  name: string,
+  description?: string,
+  accentColor?: string
+): Promise<GamingGroup> {
+  return invoke<GamingGroup>("create_gaming_circle", {
+    name,
+    description,
+    accentColor,
+  });
+}
+
+export function inviteFriendToCircle(
+  groupId: string,
+  friendPeerId: string
+): Promise<void> {
+  return invoke<void>("invite_friend_to_circle", { groupId, friendPeerId });
+}
+
+export function joinGamingCircleInvite(
+  inviteCode: string
+): Promise<GamingGroup> {
+  return invoke<GamingGroup>("join_gaming_circle_invite", { inviteCode });
+}
+
+export function removeCircleMember(
+  groupId: string,
+  memberPeerId: string
+): Promise<void> {
+  return invoke<void>("remove_circle_member", { groupId, memberPeerId });
+}
+
+export function leaveGamingCircle(groupId: string): Promise<void> {
+  return invoke<void>("leave_gaming_circle", { groupId });
+}
+
+export function getCircleDashboard(groupId: string): Promise<GroupDashboard> {
+  return invoke<GroupDashboard>("get_circle_dashboard", { groupId });
+}
+
+export function syncGamingCircle(groupId: string): Promise<void> {
+  return invoke<void>("sync_gaming_circle", { groupId });
+}
+
+export function assetThumbUrl(localPath: string | null | undefined): string | null {
+  const base = assetUrl(localPath);
+  return base ? `${base}?thumb=1` : null;
 }
 
 export function assetUrl(localPath: string | null | undefined): string | null {

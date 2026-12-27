@@ -5,6 +5,12 @@ pub enum CoreError {
     #[error("invalid argument: {0}")]
     InvalidArgument(String),
 
+    #[error("validation failed: {0}")]
+    Validation(String),
+
+    #[error("serialization error: {0}")]
+    Serialization(#[from] serde_json::Error),
+
     #[error("entity not found: {0}")]
     NotFound(String),
 
